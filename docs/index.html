@@ -399,7 +399,7 @@ footer .sp { margin-left:auto; }
       <div><dt><span style="color:#94e2d5">▒▒</span> system</dt><dd>System prompt and tool definitions — paid for on every request, never reclaimed.</dd></div>
       <div><dt><span style="color:#f9e2af">▓▓</span> summary</dt><dd>Context carried across a compaction boundary as a summary.</dd></div>
       <div><dt><span style="color:#a6e3a1">██</span> useful</dt><dd>Conversation and tool output that did work.</dd></div>
-      <div><dt><span style="color:#6c7086">░░</span> headroom</dt><dd>Window left unused when the segment ended: at least the buffer Claude Code keeps free before it compacts, more when you compact early.</dd></div>
+      <div><dt><span style="color:#6c7086">░░</span> headroom</dt><dd>Window left unused when the segment ended: usually about the 33K buffer Claude Code keeps free before it compacts, less when one large turn carries past that point, more when you compact early.</dd></div>
     </dl>
   </section>
 
