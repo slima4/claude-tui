@@ -133,13 +133,16 @@ def _scope_name(scope):
     return ""
 
 
-def format_usage_scoped(usage_data, length=20):
+def format_usage_scoped_items(usage_data, length=20, named=True):
     """Format the plan limits that apply to one model or surface, one bar each.
 
     The usage API lists them under `limits` with a `scope`, next to the
     account-wide session and weekly windows. A model-scoped weekly limit can be
     far closer to its cap than the weekly bar, so it gets a bar of its own,
-    labelled with the scope's initial and followed by its name.
+    labelled with the scope's initial and followed by its name (`named`).
+
+    Returns (percent, line) pairs, so a caller short of width can keep the
+    limits closest to their cap.
     """
     from claude_tui_components.lines import build_bar_line
 
@@ -148,6 +151,11 @@ def format_usage_scoped(usage_data, length=20):
     limits = usage_data.get("limits")
     if not isinstance(limits, list):
         return []
+
+    # Without its name a bar is told apart by its initial alone, so a limit
+    # keeps its name when another one shares that initial.
+    initials = [_scope_name(l.get("scope"))[:1].upper() for l in limits if isinstance(l, dict)]
+    shared = {i for i in initials if i and initials.count(i) > 1}
 
     lines = []
     for limit in limits:
@@ -167,8 +175,18 @@ def format_usage_scoped(usage_data, length=20):
         countdown = _format_reset_countdown(limit.get("resets_at", ""))
         group = limit.get("group")
         what = f"{name} {group}" if isinstance(group, str) and group else name
-        suffix = f"{countdown} {GRAY}{what}{RESET}" if countdown else f"{GRAY}{what}{RESET}"
-        lines.append(
-            build_bar_line(ratio, length, pct_label=name[0].upper(), icon="⏱" if countdown else "", suffix=suffix)
-        )
+        if not named and name[0].upper() not in shared:
+            suffix = countdown
+        elif countdown:
+            suffix = f"{countdown} {GRAY}{what}{RESET}"
+        else:
+            suffix = f"{GRAY}{what}{RESET}"
+        lines.append((pct, build_bar_line(
+            ratio, length, pct_label=name[0].upper(), icon="⏱" if countdown else "", suffix=suffix)))
     return lines
+
+
+def format_usage_scoped(usage_data, length=20, named=True):
+    """Format the plan limits that apply to one model or surface, one bar each
+    (see format_usage_scoped_items)."""
+    return [line for _, line in format_usage_scoped_items(usage_data, length, named)]

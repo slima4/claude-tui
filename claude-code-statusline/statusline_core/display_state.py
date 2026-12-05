@@ -33,3 +33,5 @@ class DisplayState:
 
     # Layout
     bar_length: int = 20
+    width: int | None = None  # columns the lines may use; None = unknown, no fitting
+    widget_column: int = 9  # columns ahead of full-mode lines: " " + 7-column widget + " "; 0 without one

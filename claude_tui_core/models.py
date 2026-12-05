@@ -2,7 +2,8 @@
 Single source of truth for all Anthropic model domain data.
 Owns: MODEL_PRICING, MODEL_CONTEXT_WINDOW, MODEL_AUTO_COMPACT_WINDOW,
 COMPACT_BUFFER, get_context_limit(), get_default_auto_compact_window(),
-get_model_pricing(), split_cache_creation(), cache_write_cost(), uncounted_usage()
+get_model_pricing(), split_cache_creation(), cache_write_cost(), uncounted_usage(),
+ResponseCounter
 """
 
 # Context window sizes by model family.

@@ -33,6 +33,7 @@ from .formatting import (  # noqa: E402
     format_usage_session,
     format_usage_weekly,
     format_usage_scoped,
+    format_usage_scoped_items,
 )
 
 

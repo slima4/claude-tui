@@ -1,11 +1,12 @@
 """Line composition — builds statusline line parts from DisplayState."""
 
-from .api_clients import format_usage_scoped, format_usage_session, format_usage_weekly
+from .api_clients import format_usage_scoped_items, format_usage_session, format_usage_weekly
 from .constants import BOLD, CYAN, GRAY, GREEN, MAGENTA, ORANGE, RED, RESET, WHITE, YELLOW
+from .layout import fit_parts
 from .formatters import chip, format_file_edits, format_tool_trail, threshold_color, turns_left_from_prediction, wrap_line_parts
 from .settings import get_setting, is_visible
 
-from claude_tui_components.utils import get_terminal_cols
+from claude_tui_components.utils import display_width, get_terminal_cols, truncate
 from claude_tui_components.widgets import build_progress_bar, build_sparkline  # re-exported for tests
 from claude_tui_components.lines import format_token_suffix
 
@@ -122,23 +123,99 @@ def _scoped_visible():
     return is_visible("line3", "usage_weekly")
 
 
+SEP = f" {GRAY}⋮{RESET} "
+MIN_PLAN_BAR = 10  # cells a plan bar can shrink to before one is dropped
+
+
+def _joined_width(parts):
+    return sum(display_width(p) for p in parts) + 3 * max(0, len(parts) - 1)
+
+
+def _window_pct(usage, key):
+    window = usage.get(key) if isinstance(usage, dict) else None
+    pct = window.get("utilization") if isinstance(window, dict) else None
+    return pct if isinstance(pct, (int, float)) and not isinstance(pct, bool) else 0
+
+
+_WINDOW_FORMATTERS = {"five_hour": format_usage_session, "seven_day": format_usage_weekly}
+
+
+def _plan_bars(ds, keys, scoped, named=True, length=None):
+    """(percent, bar) for the plan bars in display order: the account-wide
+    windows in `keys`, then the model-scoped limits when `scoped`."""
+    length = length or ds.bar_length
+    bars = []
+    for key in keys:
+        text = _WINDOW_FORMATTERS[key](ds.usage, length=length)
+        if text:
+            bars.append((_window_pct(ds.usage, key), text))
+    if scoped:
+        bars.extend(format_usage_scoped_items(ds.usage, length=length, named=named))
+    return bars
+
+
+def _plan_bar_variants(ds, keys):
+    """The same plan bars drawn ever more tightly: full length and named,
+    short and named, short with the scoped names dropped. Visibility is read
+    once, so every variant holds the same bars in the same order."""
+    scoped = _scoped_visible()
+    small = min(ds.bar_length, MIN_PLAN_BAR)
+    return [_plan_bars(ds, keys, scoped),
+            _plan_bars(ds, keys, scoped, length=small),
+            _plan_bars(ds, keys, scoped, named=False, length=small)]
+
+
+def _fit_plan_bars(fixed, variants, max_width):
+    """`fixed` plus the plan bars that fit in `max_width` (leading space
+    included). `variants` are tried in order; when none fits, the bar
+    furthest from its limit goes and the variants are tried again, so the
+    limits closest to their cap go last."""
+    if max_width is None:
+        return fixed + [text for _, text in variants[0]]
+    keep = list(range(len(variants[0])))
+    while True:
+        for bars in variants:
+            texts = [bars[i][1] for i in keep]
+            if 1 + _joined_width(fixed + texts) <= max_width:
+                return fixed + texts
+        if not keep:
+            return fixed
+        keep.remove(min(keep, key=lambda i: variants[0][i][0]))
+
+
+def _line3_bar_rows(ds):
+    """Rows for the weekly and model-scoped bars: one shared row when it fits
+    beside the widget column, else a row each. Each row takes the first
+    variant that fits, so a bar is shortened before it is cut."""
+    keys = ("seven_day",) if is_visible("line3", "usage_weekly") else ()
+    variants = _plan_bar_variants(ds, keys)
+    if not variants[0]:
+        return []
+    if ds.width is None:
+        return [SEP.join(text for _, text in variants[0])]
+    avail = ds.width - ds.widget_column
+    for bars in variants:
+        texts = [text for _, text in bars]
+        if _joined_width(texts) <= avail:
+            return [SEP.join(texts)]
+    rows = []
+    for i in range(len(variants[0])):
+        row = next((v[i][1] for v in variants if display_width(v[i][1]) <= avail), variants[-1][i][1])
+        rows.append(row)
+    # Continuation rows are indented 8; beside a widget one more space lines
+    # them up under the first bar, which follows the widget and a space.
+    pad = " " if ds.widget_column else ""
+    return rows[:1] + [pad + row for row in rows[1:]]
+
+
 def build_line3_parts(ds):
     """Build line 3 parts from DisplayState."""
-    lines = []
-    bars = []
-    if is_visible("line3", "usage_weekly"):
-        weekly_str = format_usage_weekly(ds.usage, length=ds.bar_length)
-        if weekly_str:
-            bars.append(weekly_str)
-    if _scoped_visible():
-        bars.extend(format_usage_scoped(ds.usage, length=ds.bar_length))
-    if bars:
-        # The weekly bar and the model-scoped ones share a line.
-        lines.append(f" {GRAY}⋮{RESET} ".join(bars))
+    lines = _line3_bar_rows(ds)
+    trail_width = ds.width - ds.widget_column if ds.width is not None else calculate_terminal_width()
     wrapped = wrap_line_parts(
         format_tool_trail(ds.metrics.get("recent_tools")),
         format_file_edits(ds.metrics.get("current_turn_file_edits")),
-        calculate_terminal_width(),
+        trail_width,
     )
     lines.extend(wrapped)
     return lines
@@ -155,13 +232,12 @@ def build_compact_line(ds):
             ctx += f" {format_token_suffix(ds.tokens_str, ds.limit_str)}"
         parts.append(ctx)
     if ds.usage:
-        session = format_usage_session(ds.usage, length=ds.bar_length)
-        weekly = format_usage_weekly(ds.usage, length=ds.bar_length)
-        if session:
-            parts.append(session)
-        if weekly:
-            parts.append(weekly)
-        if _scoped_visible():
-            parts.extend(format_usage_scoped(ds.usage, length=ds.bar_length))
-    sep = f" {GRAY}⋮{RESET} "
-    return sep.join(parts) if parts else ""
+        # One line has to hold everything. When it is too narrow the plan bars
+        # shrink, then the scoped limits lose their names, then the bars
+        # furthest from their limits go.
+        parts = _fit_plan_bars(parts, _plan_bar_variants(ds, ("five_hour", "seven_day")), ds.width)
+    if ds.width is None:
+        return SEP.join(parts)
+    # fit_parts keeps the first part even when it alone is too wide; the
+    # line follows a leading space.
+    return truncate(SEP.join(fit_parts(parts, ds.width)), ds.width - 1) if parts else ""

@@ -17,7 +17,7 @@ Three-line layout:
 
 - **Line 1** — context bar (progress + tokens), compaction prediction, model, sparkline, cost, duration, compactions, session ID
 - **Line 2** — 5-hour usage bar, then project telemetry: git branch, turns, files, errors, cache, thinking, cost/turn
-- **Line 3** — weekly usage bar, then tool trace + file edits
+- **Line 3** — weekly usage bar and any model-scoped limit beside it (on a row of its own when they don't fit side by side), then tool trace + file edits
 
 Two modes available — **full** (3-line, default) and **compact** (1-line):
 
@@ -27,6 +27,8 @@ Two modes available — **full** (3-line, default) and **compact** (1-line):
 
 A plan without a 5-hour limit sends no 5-hour window, and its bar is left out.
 
+Compact mode fits the line to the terminal (less the right-edge buffer). When it runs short of room, the plan bars shrink, then model-scoped limits drop their names (`F 88% ⏱ 71h59m`), then the plan bar furthest from its limit goes, so the limits closest to their cap stay longest.
+
 Switch anytime: `claudetui mode compact` / `claudetui mode full` (restart Claude Code after).
 
 Full mode — three-line layout with Matrix binary rain animation on the left:
@@ -34,7 +36,7 @@ Full mode — three-line layout with Matrix binary rain animation on the left:
 - **Matrix rain** — animated 3×7 binary rain with true RGB Matrix colors (`#003B00` dark trail, `#03A062` classic green, `#00FF41` bright phosphor). Each character keeps its color as it falls down. Advances one frame per tool call.
 - **Line 1** — context bar (progress + percentage + tokens), compaction prediction, model, sparkline, cost, duration, compactions, session ID
 - **Line 2** — 5-hour usage bar (progress + percentage + reset time), then project telemetry: git branch, turns, files, errors, cache ratio, thinking count, cost/turn, agents
-- **Line 3** — weekly usage bar (progress + percentage + reset time), then tool trace + file edits
+- **Line 3** — weekly usage bar (progress + percentage + reset time) and any model-scoped limit, then tool trace + file edits
 
 ## Features
 

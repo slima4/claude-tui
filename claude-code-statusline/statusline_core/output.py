@@ -15,16 +15,24 @@ def render_compact(compact_line):
         print(f" {compact_line}")
 
 
-def render_full(line1_parts, line2_parts, line3_lines, ratio, metrics, term_cols_padded, script_dir):
-    """Print full/custom multi-line mode with optional widget."""
+def active_widget(script_dir):
+    """The widget full mode draws on the left, or None."""
     widget_name = get_setting("custom", "widget", default=None) or os.environ.get(
         "STATUSLINE_WIDGET", "matrix"
     )
-    widget_fn = load_widget(script_dir, widget_name)
+    return load_widget(script_dir, widget_name)
+
+
+def render_full(line1_parts, line2_parts, line3_lines, ratio, metrics, term_cols_padded, script_dir):
+    """Print full/custom multi-line mode with optional widget."""
+    widget_fn = active_widget(script_dir)
     sep = f" {GRAY}⋮{RESET} "
 
-    line1_fitted = fit_parts(line1_parts, term_cols_padded)
-    line2_fitted = fit_parts(line2_parts, term_cols_padded)
+    # The widget column takes 8 columns ahead of each line ("" + 7-column
+    # widget); fit to what is left so a part is dropped whole, not cut.
+    avail = term_cols_padded - 8 if widget_fn else term_cols_padded
+    line1_fitted = fit_parts(line1_parts, avail)
+    line2_fitted = fit_parts(line2_parts, avail)
 
     line1_str = f" {sep.join(line1_fitted)}" if line1_fitted else ""
     line2_str = f" {sep.join(line2_fitted)}" if line2_fitted else ""

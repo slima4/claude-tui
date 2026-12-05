@@ -9,8 +9,27 @@ def visible_len(s):
     """Length of string after stripping ANSI escape codes."""
     return len(_ANSI_RE.sub("", s))
 
+
+# Symbols some terminals draw as a two-column emoji although Unicode gives
+# them one column; counting them as two keeps a fitted line from wrapping.
+_EMOJI_WIDE = frozenset("⏱")
+
+
+def char_width(ch):
+    """Terminal columns one character takes: 2 for wide and fullwidth
+    characters (e.g. ⚡), 0 for combining marks, else 1."""
+    import unicodedata
+    if ch in _EMOJI_WIDE or unicodedata.east_asian_width(ch) in ("W", "F"):
+        return 2
+    return 0 if unicodedata.combining(ch) else 1
+
+
+def display_width(s):
+    """Terminal columns a string takes once its ANSI codes are stripped."""
+    return sum(char_width(ch) for ch in _ANSI_RE.sub("", s))
+
 def truncate(s, max_cols):
-    """Truncate an ANSI-colored string to max_cols characters."""
+    """Truncate an ANSI-colored string to max_cols terminal columns."""
     visible = 0
     i = 0
     while i < len(s):
@@ -18,7 +37,7 @@ def truncate(s, max_cols):
         if m:
             i = m.end()
             continue
-        visible += 1
+        visible += char_width(s[i])
         if visible > max_cols:
             return s[:i] + "\033[0m"
         i += 1

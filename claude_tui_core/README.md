@@ -16,7 +16,7 @@ The network layer uses lock-aware caching with exponential backoff (2min → 4mi
 | Module | Purpose |
 |--------|---------|
 | `models.py` | Model registry — pricing tables, context windows, fuzzy alias resolution, cache-write pricing by TTL, once-per-response usage counting |
-| `context_window.py` | Auto-compact window — the window a session actually fills before it compacts (default per model, user settings, environment) |
+| `context_window.py` | Auto-compact window — the window a session actually fills before it compacts (default per model, project and user settings, environment) |
 | `network.py` | Claude status page + OAuth plan usage API with cache and backoff |
 | `formatting.py` | Display formatters for status indicators and usage bars |
 | `settings.py` | Shared config loader — `load_settings()` / `get_setting(*keys, default=...)` from `~/.claude/claudeui.json` |
