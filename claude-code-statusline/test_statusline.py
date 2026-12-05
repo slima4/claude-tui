@@ -16,6 +16,7 @@ from unittest import mock
 _ISOLATED_CONFIG = tempfile.TemporaryDirectory(prefix="claudetui-test-")
 os.environ["CLAUDE_CONFIG_DIR"] = _ISOLATED_CONFIG.name
 os.environ.pop("CLAUDE_CODE_AUTO_COMPACT_WINDOW", None)
+os.environ.pop("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", None)
 
 import statusline
 from statusline_core import api_clients, calculations, git_info, render, transcript

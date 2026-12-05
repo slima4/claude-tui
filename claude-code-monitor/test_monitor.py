@@ -16,6 +16,7 @@ import unittest
 _ISOLATED_CONFIG = tempfile.TemporaryDirectory(prefix="claudetui-test-")
 os.environ["CLAUDE_CONFIG_DIR"] = _ISOLATED_CONFIG.name
 os.environ.pop("CLAUDE_CODE_AUTO_COMPACT_WINDOW", None)
+os.environ.pop("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", None)
 
 # Import from lib and chart modules directly
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

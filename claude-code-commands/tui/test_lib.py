@@ -12,6 +12,7 @@ from unittest.mock import patch
 _ISOLATED_CONFIG = tempfile.TemporaryDirectory(prefix="claudetui-test-")
 os.environ["CLAUDE_CONFIG_DIR"] = _ISOLATED_CONFIG.name
 os.environ.pop("CLAUDE_CODE_AUTO_COMPACT_WINDOW", None)
+os.environ.pop("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", None)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lib import (
@@ -557,6 +558,33 @@ class TestReports(unittest.TestCase):
         self.assertEqual(r["per_response"][0]["cache_creation_1h"], 100_000)
         self.assertAlmostEqual(calc_cost(r["per_response"][0], pricing)["total"],
                                calc_cost(r["tokens"], pricing)["total"])
+
+    def test_recent_rates_need_only_their_own_window(self):
+        import context_report
+        overall, last5, last10 = context_report.calculate_growth_rates([50_000, 60_000, 70_000, 80_000, 90_000])
+        self.assertEqual((overall, last5), (10_000, 10_000))
+        self.assertIsNone(last10)
+        text = context_report.format_growth_analysis(overall, last5, last10, 40_000)
+        self.assertIn("~            4", text.split("Last 5")[1].split("\n")[0])
+        self.assertIn("n/a", text.split("Last 10")[1].split("\n")[0])
+        self.assertNotIn("∞", text)
+        self.assertEqual(context_report.calculate_growth_rates([1]), (None, None, None))
+
+    def test_response_whose_first_line_had_no_usage_still_gets_a_row(self):
+        import json
+        def line(cache_read):
+            return json.dumps({"type": "assistant", "timestamp": "2026-01-01T10:00:01Z", "message": {
+                "id": "msg_1", "model": "claude-fable-5-2", "content": [],
+                "usage": {"input_tokens": 0, "cache_read_input_tokens": cache_read, "output_tokens": 0}}})
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False) as f:
+            f.write(line(0) + "\n" + line(120_000) + "\n")
+            path = f.name
+        try:
+            r = parse_transcript(path)
+        finally:
+            os.unlink(path)
+        self.assertEqual(len(r["per_response"]), 1)
+        self.assertEqual(r["context_history"], [120_000])
 
     def test_synthetic_zero_usage_keeps_the_context_size(self):
         import json

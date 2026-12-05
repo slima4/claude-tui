@@ -60,7 +60,7 @@ Full mode — three-line layout with Matrix binary rain animation on the left:
 
 ## Why?
 
-Claude Code compacts a conversation once it fills the auto-compact window: 400K tokens by default on models with a 1M context window, or whatever you set. Until then it gives little sign of how close you are. This status line helps you:
+Claude Code measures a conversation against its auto-compact window: 400K tokens by default on models with a 1M context window, or whatever you set. It compacts about 33K before the window fills (near 367K by default), or earlier if `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` says so, and until then gives little sign of how close you are. This status line helps you:
 
 - Decide when to `/compact` or start a new session
 - Track how much a session is costing you

@@ -493,7 +493,6 @@ def parse_transcript(path: str) -> dict[str, Any]:
             data = merge_tool_uses(data, tool_data)
             data["subagents"] = data.get("subagents", set()) | tool_data["subagent_ids"]
 
-            repeat = bool(msg_id) and msg_id in counted_usage
             usage_data = calc_usage(usage)
             if usage_data:
                 new = uncounted_usage(counted_usage, msg)
@@ -509,14 +508,16 @@ def parse_transcript(path: str) -> dict[str, Any]:
                 ctx_data = None
                 if usage_data["total"] > 0:
                     ctx_data = calc_response_context(usage_data, data["turns"], ts)
-                if not repeat:
+                # The first line with a context size makes the response's
+                # snapshot (an earlier zero-usage line of it made none).
+                if ctx_data is not None and not (msg_id and msg_id in snapshot_at):
                     data = merge_response_context(data, ctx_data)
-                    if msg_id and ctx_data is not None:
+                    if msg_id:
                         snapshot_at[msg_id] = (
                             len(data["per_response"]) - 1,
                             len(data["context_history"]) - 1,
                         )
-                elif ctx_data is not None and msg_id in snapshot_at:
+                elif ctx_data is not None:
                     # A later line of the same response can report more of any
                     # counter (or add the cache TTL split): keep the largest.
                     at_response, at_history = snapshot_at[msg_id]
