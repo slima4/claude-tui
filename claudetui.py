@@ -6,7 +6,7 @@ import subprocess
 import sys
 import urllib.parse
 
-_FALLBACK_VERSION = "0.8.12"
+_FALLBACK_VERSION = "0.8.13"
 
 
 def _get_version():
