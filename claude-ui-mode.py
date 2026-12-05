@@ -131,15 +131,7 @@ def show_current():
         print(f"  Current mode: {BOLD}{CYAN}compact{RESET}")
     else:
         # Check if custom components configured
-        cfg = load_config()
-        custom = cfg.get("custom", {})
-        has_custom = (
-            any(custom.get("line1", {}).values())
-            or any(custom.get("line2", {}).values())
-            or any(custom.get("line3", {}).values())
-        )
-
-        if has_custom:
+        if has_custom_components(load_config().get("custom", {})):
             print(f"  Current mode: {BOLD}{CYAN}custom{RESET}")
         else:
             print(f"  Current mode: {BOLD}{CYAN}full{RESET}")
@@ -284,6 +276,19 @@ def save_config(cfg):
         json.dump(cfg, f, indent=2)
         f.write("\n")
     os.replace(tmp, CONFIG_PATH)
+
+
+def has_custom_components(custom):
+    """Whether the custom config changes anything: a hidden component or another widget.
+
+    A component is visible unless set to False, so `--hide` saves only False
+    entries and a config of all True entries looks the same as full mode.
+    """
+    for line in ("line1", "line2", "line3"):
+        values = custom.get(line, {})
+        if isinstance(values, dict) and any(v is False for v in values.values()):
+            return True
+    return custom.get("widget", "matrix") != "matrix"
 
 
 def get_toggle(custom, comp_id, line):

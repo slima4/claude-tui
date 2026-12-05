@@ -3,6 +3,7 @@
 
 Usage: python3 test_claudetui.py -v
 """
+import json
 import os
 import re
 import shutil
@@ -303,6 +304,54 @@ class TestInstalledWrapper(unittest.TestCase):
         self.assertIn("ARGS=--resume abc123", r.stdout)
         self.assertIn("PYTHONPATH=unset", r.stdout)
         self.assertIn("PYTHONHOME=unset", r.stdout)
+
+
+
+def _load_script(name, relpath):
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), relpath)
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class TestCustomModeDetection(unittest.TestCase):
+    def test_hidden_component_or_widget_is_custom(self):
+        mode = _load_script("claude_ui_mode", "claude-ui-mode.py")
+        # `--hide model` saves only False entries.
+        self.assertTrue(mode.has_custom_components({"line1": {"model": False}}))
+        self.assertTrue(mode.has_custom_components({"widget": "hex"}))
+        # Everything visible, or nothing saved, is full mode.
+        self.assertFalse(mode.has_custom_components({"line1": {"model": True}, "widget": "matrix"}))
+        self.assertFalse(mode.has_custom_components({}))
+
+
+class TestChurnPathMatching(unittest.TestCase):
+    def test_relative_and_symlinked_paths_match(self):
+        churn = _load_script("pre_edit_churn", "claude-code-hooks/pre-edit-churn.py")
+        with tempfile.TemporaryDirectory() as td:
+            real = os.path.realpath(td)
+            os.makedirs(os.path.join(real, "src"))
+            link = os.path.join(real, "link")
+            os.symlink(os.path.join(real, "src"), link)
+            target = os.path.join(real, "src", "a.py")
+            transcript = os.path.join(real, "t.jsonl")
+            def edit(fp, cwd=None):
+                obj = {"type": "assistant", "sessionId": "s1", "message": {"content": [
+                    {"type": "tool_use", "name": "Edit", "input": {"file_path": fp}}]}}
+                if cwd:
+                    obj["cwd"] = cwd
+                return json.dumps(obj)
+            with open(transcript, "w") as f:
+                f.write("\n".join([
+                    edit(target),
+                    edit("src/a.py", cwd=real),            # relative, from the session cwd
+                    edit(os.path.join(link, "a.py")),      # through a symlink
+                    edit(os.path.join(real, "src", "b.py")),
+                ]) + "\n")
+            edits, sessions = churn.get_file_churn(target, [transcript], real)
+        self.assertEqual((edits, sessions), (3, 1))
 
 
 if __name__ == "__main__":

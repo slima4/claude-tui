@@ -366,7 +366,7 @@ def main() -> None:
     print(format_current_state(current_state))
 
     print("### Context Growth Curve\n")
-    chart = draw_chart(r["context_history"], context_limit=ctx_limit)
+    chart = draw_chart(r["context_sizes"], context_limit=ctx_limit)
     if chart:
         print(chart)
     print()
@@ -385,7 +385,7 @@ def main() -> None:
     # segment too young for a rate falls back to the session's typical step.
     breakdown_data = calc_per_turn_breakdown(
         r, ctx_limit,
-        overall_growth if overall_growth and overall_growth > 0 else typical_growth(r["context_history"]),
+        overall_growth if overall_growth and overall_growth > 0 else typical_growth(r["context_sizes"]),
     )
     print(format_per_turn_breakdown(breakdown_data))
 

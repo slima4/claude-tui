@@ -70,7 +70,9 @@ def create_empty_result(path: str) -> dict[str, Any]:
             "cache_creation_1h": 0,  # share of cache_creation written to the 1-hour cache
             "output": 0,
         },
-        "context_history": [],
+        # Context size of each response, None at each compaction. (The
+        # monitor's and statusline's context_history is output tokens.)
+        "context_sizes": [],
         "per_response": [],
         "tool_counts": Counter(),
         "tool_errors": 0,
@@ -377,10 +379,10 @@ _SNAPSHOT_COUNTERS = ("ctx", "input", "cache_read", "cache_creation", "cache_cre
 def current_segment(r: dict[str, Any]) -> list[dict[str, Any]]:
     """The per-response snapshots since the last compaction.
 
-    context_history holds one entry per per_response row, plus a None marker
+    context_sizes holds one entry per per_response row, plus a None marker
     at each compaction, so the rows before the last marker are counted there.
     """
-    history = r["context_history"]
+    history = r["context_sizes"]
     markers = [i for i, v in enumerate(history) if v is None]
     if not markers:
         return list(r["per_response"])
@@ -394,7 +396,7 @@ def merge_response_context(
 ) -> dict[str, Any]:
     """Merge response context into accumulated data."""
     if ctx_data:
-        data["context_history"].append(ctx_data["ctx"])
+        data["context_sizes"].append(ctx_data["ctx"])
         data["per_response"].append(ctx_data)
     return data
 
@@ -430,7 +432,7 @@ def merge_compaction(
 ) -> dict[str, Any]:
     """Merge compaction into accumulated data."""
     data["compact_count"] += 1
-    data["context_history"].append(None)
+    data["context_sizes"].append(None)
     data["compact_events"].append(compaction)
     data["turns_since_compact"] = 0
     return data
@@ -454,7 +456,7 @@ def parse_transcript(path: str) -> dict[str, Any]:
     lines = read_transcript_lines(path)
     counted_usage: dict = {}  # response ID -> usage already added to the totals
     segment_peak = 0  # largest context seen since the last compaction
-    # response ID -> where its snapshot sits in per_response / context_history
+    # response ID -> where its snapshot sits in per_response / context_sizes
     snapshot_at: dict = {}
     seen_responses: set = set()  # response IDs already counted
     thinking_responses: set = set()  # response IDs already counted as thinking
@@ -523,7 +525,7 @@ def parse_transcript(path: str) -> dict[str, Any]:
                     if msg_id:
                         snapshot_at[msg_id] = (
                             len(data["per_response"]) - 1,
-                            len(data["context_history"]) - 1,
+                            len(data["context_sizes"]) - 1,
                         )
                 elif ctx_data is not None:
                     # A later line of the same response can report more of any
@@ -532,7 +534,7 @@ def parse_transcript(path: str) -> dict[str, Any]:
                     stored = data["per_response"][at_response]
                     for key in _SNAPSHOT_COUNTERS:
                         stored[key] = max(stored.get(key, 0), ctx_data[key])
-                    data["context_history"][at_history] = stored["ctx"]
+                    data["context_sizes"][at_history] = stored["ctx"]
                 if ctx_data is not None:
                     data["last_context"] = ctx_data["ctx"]
                     segment_peak = max(segment_peak, ctx_data["ctx"])

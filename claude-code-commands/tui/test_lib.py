@@ -317,7 +317,7 @@ class TestParseTranscript(unittest.TestCase):
             self.assertEqual(result["tokens"]["output"], 800)
             self.assertEqual(len(result["per_response"]), 1)
             self.assertEqual(result["per_response"][0]["output"], 800)
-            self.assertEqual(result["context_history"], [10_900])
+            self.assertEqual(result["context_sizes"], [10_900])
         finally:
             os.unlink(path)
 
@@ -525,7 +525,7 @@ class TestReports(unittest.TestCase):
         import context_report
         from lib import current_segment
         r = {
-            "context_history": [300_000, 360_000, None, 60_000, 70_000, 80_000],
+            "context_sizes": [300_000, 360_000, None, 60_000, 70_000, 80_000],
             "per_response": [{"turn": t, "ctx": c} for t, c in
                              [(1, 300_000), (2, 360_000), (3, 60_000), (4, 70_000), (5, 80_000)]],
         }
@@ -534,7 +534,7 @@ class TestReports(unittest.TestCase):
         overall, _, _ = context_report.calculate_growth_rates(history)
         self.assertEqual(overall, 10_000)
         # No compaction yet: the whole session is the segment.
-        self.assertEqual(len(current_segment({"context_history": [1, 2], "per_response": [{}, {}]})), 2)
+        self.assertEqual(len(current_segment({"context_sizes": [1, 2], "per_response": [{}, {}]})), 2)
 
     def test_repeat_line_keeps_the_largest_of_each_counter(self):
         # The 1-hour split arrives only on the second line of the response:
@@ -584,7 +584,7 @@ class TestReports(unittest.TestCase):
         finally:
             os.unlink(path)
         self.assertEqual(len(r["per_response"]), 1)
-        self.assertEqual(r["context_history"], [120_000])
+        self.assertEqual(r["context_sizes"], [120_000])
 
     def test_synthetic_zero_usage_keeps_the_context_size(self):
         import json
@@ -602,7 +602,7 @@ class TestReports(unittest.TestCase):
         finally:
             os.unlink(path)
         self.assertEqual(r["last_context"], 200_500)
-        self.assertEqual(r["context_history"], [200_500])
+        self.assertEqual(r["context_sizes"], [200_500])
 
 
 class TestInstalledLayout(unittest.TestCase):

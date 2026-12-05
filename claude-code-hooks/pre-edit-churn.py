@@ -12,6 +12,7 @@ Exit code: Always 0 (never blocks, just warns).
 """
 
 import json
+import os
 import sys
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
@@ -53,10 +54,23 @@ def find_project_transcripts(cwd):
     return transcripts
 
 
-def get_file_churn(file_path, transcripts):
+def normalize_path(path, base=""):
+    """Absolute, symlink-free form of a path, a relative one taken from `base`.
+
+    Older transcripts can record a relative path, and the same file can be
+    reached through a symlink (/tmp and /private/tmp on macOS).
+    """
+    path = os.path.expanduser(path)
+    if not os.path.isabs(path) and base:
+        path = os.path.join(base, path)
+    return os.path.realpath(path)
+
+
+def get_file_churn(file_path, transcripts, cwd=""):
     """Check how many sessions and total edits a file has across transcripts."""
     total_edits = 0
     sessions_with_edits = set()
+    target = normalize_path(file_path, cwd)
 
     for t_path in transcripts:
         session_edits = 0
@@ -91,7 +105,7 @@ def get_file_churn(file_path, transcripts):
                             continue
                         inp = block.get("input", {})
                         fp = inp.get("file_path", inp.get("path", ""))
-                        if fp == file_path:
+                        if fp and normalize_path(fp, obj.get("cwd") or cwd) == target:
                             session_edits += 1
 
         except (FileNotFoundError, PermissionError):
@@ -123,7 +137,7 @@ def main():
     if not transcripts:
         return
 
-    total_edits, session_count = get_file_churn(file_path, transcripts)
+    total_edits, session_count = get_file_churn(file_path, transcripts, cwd)
 
     if session_count >= CHURN_THRESHOLD_SESSIONS or total_edits >= CHURN_THRESHOLD_EDITS:
         name = Path(file_path).name
