@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 # Resolve auto-compact windows from Claude Code's defaults, not from whatever
 # this machine's own Claude Code settings or environment happen to say.
@@ -386,6 +387,8 @@ class TestParseTranscript(unittest.TestCase):
             self.assertEqual(result["tokens"]["cache_creation_1h"], 1_000_000)
             self.assertEqual(result["tokens"]["output"], 500)
             self.assertEqual(len(result["per_response"]), 1)
+            self.assertEqual((result["responses"], result["thinking_count"]), (1, 1))
+            self.assertEqual(result["per_response"][0]["cache_creation_1h"], 1_000_000)
             self.assertEqual(result["last_context"], 1_100_510)
             # 1M model, but the session is past the 400K auto-compact window.
             self.assertEqual(result["context_limit"], 1_000_000)
@@ -393,6 +396,185 @@ class TestParseTranscript(unittest.TestCase):
             self.assertAlmostEqual(cost["cache_write"], 16.0)  # 1-hour writes: 2 x $8
         finally:
             os.unlink(path)
+
+
+class TestReports(unittest.TestCase):
+    """The report scripts built on the parser."""
+
+    def setUp(self):
+        env = patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", None)
+
+    def _transcript(self):
+        import json
+        def response(msg_id, cache_read, written, output):
+            return json.dumps({"type": "assistant", "timestamp": "2026-01-01T10:00:01Z", "message": {
+                "id": msg_id, "model": "claude-fable-5-2", "content": [{"type": "text"}],
+                "usage": {"input_tokens": 0, "cache_read_input_tokens": cache_read, "output_tokens": output,
+                          "cache_creation_input_tokens": written,
+                          "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": written}}}})
+        def user(n):
+            return json.dumps({"type": "user", "timestamp": f"2026-01-01T10:00:0{n}Z", "message": {"content": f"task {n}"}})
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False) as f:
+            f.write("\n".join([
+                user(0), response("msg_1", 300_000, 0, 1000),
+                user(1), response("msg_2", 310_000, 10_000, 1000),
+                user(2), response("msg_3", 330_000, 0, 1000),
+            ]) + "\n")
+            return f.name
+
+    def test_cost_report_lists_cache_writes(self):
+        import cost_report
+        path = self._transcript()
+        try:
+            r = parse_transcript(path)
+        finally:
+            os.unlink(path)
+        pricing = get_pricing(r["model"])
+        cost = calc_cost(r["tokens"], pricing)
+        text = cost_report.format_cost_summary(cost_report.calc_cost_summary(r, pricing, cost, "1m"))
+        row = [l for l in text.split("\n") if "Cache Write" in l][0]
+        # 10K written to the 1-hour cache at 2 x $8/M input.
+        self.assertIn("10,000", row)
+        self.assertIn("$     0.16", row)
+        self.assertTrue(row.rstrip().endswith("$16.00"))
+        # The response that wrote the cache costs that write too.
+        per_turn = cost_report.calc_per_turn_costs(r, pricing)
+        self.assertAlmostEqual(per_turn[1]["cost"] - per_turn[0]["cost"], 0.16 + 0.002, places=6)
+        self.assertAlmostEqual(sum(t["cost"] for t in per_turn), cost["total"], places=6)
+
+    def test_turns_left_count_to_the_compaction_point(self):
+        import context_report
+        from lib import tokens_until_compaction
+        # A 400K window compacts near 367K, not at 400K.
+        self.assertEqual(tokens_until_compaction(331_000, 400_000), 36_000)
+        self.assertEqual(tokens_until_compaction(380_000, 400_000), 0)
+        state = context_report.calc_current_state({
+            "last_context": 331_000, "start_time": None, "end_time": None, "turns": 3,
+            "compact_count": 0, "turns_since_compact": 3,
+        }, 400_000)
+        self.assertEqual((state["until_compact"], state["compacts_at"]), (36_000, 367_000))
+        self.assertIn("Until compaction    │ 36.0k (compacts near 367.0k)", context_report.format_current_state(state))
+        # 36K left at 12K a response is 3 responses, not 400K / 12K = 33.
+        text = context_report.format_growth_analysis(12_000, 12_000, 0, state["until_compact"])
+        self.assertIn("~            3", text.split("Last 5")[1].split("\n")[0])
+        self.assertIn("~            ∞", text.split("Last 10")[1].split("\n")[0])
+
+    def test_session_report_lists_cache_writes_and_counts_to_compaction(self):
+        import contextlib
+        import io
+        import session_report
+        path = self._transcript()
+        out = io.StringIO()
+        try:
+            with patch.object(session_report, "get_transcript_path", return_value=path):
+                with contextlib.redirect_stdout(out):
+                    session_report.main()
+        finally:
+            os.unlink(path)
+        text = out.getvalue()
+        self.assertIn("Cache Write    │          10,000 │ $0.16", text)
+        # 301K -> 331K over turns 1-3 is 15K a turn; 36K is left before 367K.
+        self.assertIn("Turns to Compact  │ ~2 ", text)
+
+    def test_most_expensive_turn_adds_up_its_responses(self):
+        import cost_report
+        per_turn = [
+            {"turn": 1, "cost": 0.09, "output": 900},
+            {"turn": 2, "cost": 0.05, "output": 500},
+            {"turn": 2, "cost": 0.05, "output": 500},
+        ]
+        summary = cost_report.calc_per_turn_summary(per_turn, {"total": 0.19}, 2)
+        self.assertEqual(summary["most_expensive"]["turn"], 2)
+        self.assertAlmostEqual(summary["most_expensive"]["cost"], 0.10)
+        self.assertEqual(summary["cheapest"]["turn"], 1)
+
+    def test_growth_rows_name_their_span(self):
+        import context_report
+        self.assertIn("Overall ", context_report.format_growth_analysis(1000, 1000, 1000, 50_000))
+        self.assertIn("Since compact ", context_report.format_growth_analysis(1000, 1000, 1000, 50_000, compacted=True))
+
+    def test_breakdown_right_after_a_compaction_keeps_a_real_rate(self):
+        import contextlib
+        import io
+        import json
+        import context_report
+        def response(n, ctx):
+            return json.dumps({"type": "assistant", "timestamp": "2026-01-01T10:00:01Z", "message": {
+                "id": f"msg_{n}", "model": "claude-fable-5-2", "content": [],
+                "usage": {"input_tokens": 0, "cache_read_input_tokens": ctx, "output_tokens": 0}}})
+        rows = [response(n, 100_000 + n * 10_000) for n in range(10)]
+        rows += [json.dumps({"type": "system", "subtype": "compact_boundary"}), response(99, 50_000)]
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False) as f:
+            f.write("\n".join(rows) + "\n")
+            path = f.name
+        out = io.StringIO()
+        try:
+            with patch.object(context_report, "get_transcript_path", return_value=path):
+                with contextlib.redirect_stdout(out):
+                    context_report.main()
+        finally:
+            os.unlink(path)
+        # Steady 10K steps are not "large growth" just because the new segment is young.
+        self.assertNotIn("large growth", out.getvalue())
+
+    def test_growth_is_measured_since_the_last_compaction(self):
+        import context_report
+        from lib import current_segment
+        r = {
+            "context_history": [300_000, 360_000, None, 60_000, 70_000, 80_000],
+            "per_response": [{"turn": t, "ctx": c} for t, c in
+                             [(1, 300_000), (2, 360_000), (3, 60_000), (4, 70_000), (5, 80_000)]],
+        }
+        self.assertEqual([s["ctx"] for s in current_segment(r)], [60_000, 70_000, 80_000])
+        history = [s["ctx"] for s in current_segment(r)]
+        overall, _, _ = context_report.calculate_growth_rates(history)
+        self.assertEqual(overall, 10_000)
+        # No compaction yet: the whole session is the segment.
+        self.assertEqual(len(current_segment({"context_history": [1, 2], "per_response": [{}, {}]})), 2)
+
+    def test_repeat_line_keeps_the_largest_of_each_counter(self):
+        # The 1-hour split arrives only on the second line of the response:
+        # the response's own row must be priced like the totals.
+        import json
+        def line(split):
+            usage = {"input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 100,
+                     "cache_creation_input_tokens": 100_000}
+            if split:
+                usage["cache_creation"] = {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 100_000}
+            return json.dumps({"type": "assistant", "timestamp": "2026-01-01T10:00:01Z", "message": {
+                "id": "msg_1", "model": "claude-fable-5-2", "content": [], "usage": usage}})
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False) as f:
+            f.write(line(False) + "\n" + line(True) + "\n")
+            path = f.name
+        try:
+            r = parse_transcript(path)
+        finally:
+            os.unlink(path)
+        pricing = get_pricing(r["model"])
+        self.assertEqual(r["per_response"][0]["cache_creation_1h"], 100_000)
+        self.assertAlmostEqual(calc_cost(r["per_response"][0], pricing)["total"],
+                               calc_cost(r["tokens"], pricing)["total"])
+
+    def test_synthetic_zero_usage_keeps_the_context_size(self):
+        import json
+        real = json.dumps({"type": "assistant", "timestamp": "2026-01-01T10:00:01Z", "message": {
+            "id": "msg_1", "model": "claude-fable-5-2", "content": [],
+            "usage": {"input_tokens": 0, "cache_read_input_tokens": 200_000, "output_tokens": 500}}})
+        synthetic = json.dumps({"type": "assistant", "timestamp": "2026-01-01T10:00:02Z", "message": {
+            "id": "msg_2", "model": "<synthetic>", "content": [{"type": "text", "text": "No response requested."}],
+            "usage": {"input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 0}}})
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False) as f:
+            f.write(real + "\n" + synthetic + "\n")
+            path = f.name
+        try:
+            r = parse_transcript(path)
+        finally:
+            os.unlink(path)
+        self.assertEqual(r["last_context"], 200_500)
+        self.assertEqual(r["context_history"], [200_500])
 
 
 class TestFindTranscript(unittest.TestCase):

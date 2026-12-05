@@ -33,7 +33,7 @@ from pathlib import Path
 from lib import (
     _visible_len, _truncate_ansi, _visual_rows,
     load_settings, get_setting, reset_settings_cache,
-    MODEL_PRICING, CONTEXT_LIMIT, DEFAULT_CONTEXT_LIMIT, COMPACT_BUFFER,
+    MODEL_PRICING, CONTEXT_LIMIT, DEFAULT_CONTEXT_LIMIT,
     RESET, BOLD, DIM, GREEN, YELLOW, ORANGE, RED, CYAN, MAGENTA, WHITE, GRAY,
     CLEAR, HIDE_CURSOR, SHOW_CURSOR, ERASE_LINE, ALT_SCREEN_ON, ALT_SCREEN_OFF,
     LOGO_GREEN, M_DARK, M_MID, M_BRIGHT, PULSE_NEW, PULSE_IDLE,
@@ -47,6 +47,7 @@ from chart import (
 )
 from claude_tui_components.widgets import build_progress_bar, build_sparkline
 from claude_tui_components.lines import build_context_line
+from claude_tui_core.context_window import auto_compact_pct, compaction_ceiling
 
 _original_termios = None
 
@@ -129,7 +130,7 @@ def _render_header_body(r, idle_secs, just_updated, term_width):
     ctx_limit = r.get("context_limit", DEFAULT_CONTEXT_LIMIT)
     ctx_used = r["last_context"]
     ratio = ctx_used / ctx_limit if ctx_used > 0 else 0
-    compact_ratio = (ctx_limit - COMPACT_BUFFER) / ctx_limit if ctx_limit > 0 else 0.83
+    compact_ratio = compaction_ceiling(ctx_limit) / ctx_limit if ctx_limit > 0 else 0.83
     duration = format_duration_live(r["start_time"])
     w = min(term_width - 2, 120)  # content width, cap at 120
     bar_width = max(20, min(w - 30, 50))
@@ -138,10 +139,7 @@ def _render_header_body(r, idle_secs, just_updated, term_width):
     sparkline = build_sparkline(r["context_history"], spark_width)
 
     # Compaction prediction — fixed buffer model: triggers when remaining < COMPACT_BUFFER
-    compact_ceiling = ctx_limit - COMPACT_BUFFER
-    env_pct = os.environ.get("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "")
-    if env_pct.isdigit() and 1 <= int(env_pct) <= 100:
-        compact_ceiling = min(compact_ceiling, ctx_limit * int(env_pct) / 100)
+    compact_ceiling = compaction_ceiling(ctx_limit)
     turns_left = "—"
     if r["turns_since_compact"] >= 2 and ratio > 0 and ratio < 1.0:
         remaining = compact_ceiling - ctx_used
@@ -518,7 +516,8 @@ def show_settings_panel(term_width):
         # Read current values
         settings = _read_claude_settings()
         auto_compact = settings.get("autoCompact", True)
-        compact_pct = os.environ.get("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "")
+        pct = auto_compact_pct()
+        compact_pct = str(pct) if pct is not None else ""
         sparkline_mode = get_setting("sparkline", "mode", default="tail")
         merge_size = get_setting("sparkline", "merge_size", default=2)
         log_lines = get_setting("monitor", "log_lines", default=8)

@@ -14,6 +14,7 @@ from claude_tui_core.models import (
     get_context_limit,
 )
 from claude_tui_core.context_window import (
+    compaction_ceiling,
     get_auto_compact_window,
     widen_for_overshoot,
     window_from_used_percentage,

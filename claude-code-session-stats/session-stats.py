@@ -195,13 +195,16 @@ def parse_session(transcript_path):
         if entry_type == "assistant" and "message" in obj:
             msg = obj["message"]
 
-            if "usage" in msg:
-                report["assistant_messages"] += 1
+            if msg.get("usage"):
+                # Count a response once, not once per content-block line.
+                msg_id = msg.get("id")
+                if not msg_id or msg_id not in counted_usage:
+                    report["assistant_messages"] += 1
                 usage = msg["usage"]
-                input_t = usage.get("input_tokens", 0)
-                cache_read_t = usage.get("cache_read_input_tokens", 0)
-                cache_create_t = usage.get("cache_creation_input_tokens", 0)
-                output_t = usage.get("output_tokens", 0)
+                input_t = usage.get("input_tokens") or 0
+                cache_read_t = usage.get("cache_read_input_tokens") or 0
+                cache_create_t = usage.get("cache_creation_input_tokens") or 0
+                output_t = usage.get("output_tokens") or 0
 
                 # One transcript line per content block, each repeating the
                 # response's usage: add a response to the totals once.
@@ -213,7 +216,9 @@ def parse_session(transcript_path):
                 report["tokens"]["output_total"] += new["output_tokens"]
 
                 context_size = input_t + cache_read_t + cache_create_t + output_t
-                if timestamp:
+                # A synthetic line (error, interrupted request) has all-zero
+                # usage and is no context snapshot.
+                if timestamp and context_size > 0:
                     report["context_over_time"].append({
                         "time": timestamp,
                         "tokens": context_size,

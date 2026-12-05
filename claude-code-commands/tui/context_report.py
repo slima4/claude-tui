@@ -11,6 +11,9 @@ from lib import (
     format_duration,
     format_tokens,
     get_transcript_path,
+    compaction_ceiling,
+    current_segment,
+    tokens_until_compaction,
     DEFAULT_CONTEXT_LIMIT,
 )
 
@@ -111,6 +114,20 @@ def calculate_growth_rates(history: list) -> tuple[float, float, float]:
     return overall_growth, last5_growth, last10_growth
 
 
+def typical_growth(history: list) -> float:
+    """Mean growth of the responses that grew the context, within segments.
+
+    A compaction marker (None) breaks the chain, so its drop is not averaged in.
+    """
+    steps: list = []
+    prev = None
+    for v in history:
+        if v is not None and prev is not None and v > prev:
+            steps.append(v - prev)
+        prev = v
+    return sum(steps) / len(steps) if steps else 0.0
+
+
 def predict_turns(growth: float, remaining: int) -> str:
     """Predict turns until compaction."""
     if growth > 0:
@@ -129,6 +146,8 @@ def calc_current_state(r: dict, ctx_limit: int) -> dict[str, Any]:
         "ctx_limit": ctx_limit,
         "ratio": ratio,
         "remaining": remaining,
+        "until_compact": tokens_until_compaction(r["last_context"], ctx_limit),
+        "compacts_at": int(compaction_ceiling(ctx_limit)),
         "turns": r["turns"],
         "compact_count": r["compact_count"],
         "duration": duration,
@@ -145,6 +164,7 @@ def format_current_state(data: dict[str, Any]) -> str:
   ────────────────────┼──────────────────────────
   Context used        │ {format_tokens(data["last_context"])} / {format_tokens(data["ctx_limit"])} ({data["ratio"]:.1f}%)
   Remaining capacity  │ {format_tokens(data["remaining"])} ({max(0.0, 100 - data["ratio"]):.1f}%)
+  Until compaction    │ {format_tokens(data["until_compact"])} (compacts near {format_tokens(data["compacts_at"])})
   Turns in session    │ {data["turns"]}
   Compactions         │ {data["compact_count"]}
   Duration            │ {data["duration"]}
@@ -203,7 +223,8 @@ def calc_per_turn_breakdown(
     if not responses:
         return None
 
-    prev_ctx = responses[-16]["ctx"] if len(responses) >= 16 else 0
+    # The first row of a short session has nothing before it: no growth.
+    prev_ctx = responses[-16]["ctx"] if len(responses) >= 16 else responses[0]["ctx"]
     avg_delta = overall_growth if overall_growth > 0 else 1
 
     turns: list = []
@@ -297,17 +318,19 @@ def format_growth_analysis(
     overall_growth: float,
     last5_growth: float,
     last10_growth: float,
-    ctx_limit: int,
+    until_compact: int,
+    compacted: bool = False,
 ) -> str:
-    """Format growth analysis section."""
+    """Format growth analysis section: responses left before compaction at each rate."""
+    span = "Since compact" if compacted else "Overall"
     return f"""
 ### Growth Analysis
 
-  Period         │ Growth/Response │ Turns to Compact
-  ───────────────┼─────────────────┼─────────────────
-  Last 5         │ {format_tokens(int(last5_growth)):>15} │ ~{predict_turns(last5_growth, ctx_limit):>14}
-  Last 10        │ {format_tokens(int(last10_growth)):>15} │ ~{predict_turns(last10_growth, ctx_limit):>14}
-  Overall        │ {format_tokens(int(overall_growth)):>15} │ ~{predict_turns(overall_growth, ctx_limit):>14}"""
+  Period         │ Growth/Response │ Responses Left
+  ───────────────┼─────────────────┼───────────────
+  Last 5         │ {format_tokens(int(last5_growth)):>15} │ ~{predict_turns(last5_growth, until_compact):>13}
+  Last 10        │ {format_tokens(int(last10_growth)):>15} │ ~{predict_turns(last10_growth, until_compact):>13}
+  {span:<14} │ {format_tokens(int(overall_growth)):>15} │ ~{predict_turns(overall_growth, until_compact):>13}"""
 
 
 def main() -> None:
@@ -320,7 +343,8 @@ def main() -> None:
     r = parse_transcript(path)
     ctx_limit = r["context_limit"]
 
-    history = [v for v in r["context_history"] if v is not None]
+    # Growth since the last compaction: the drop a compaction causes is not a rate.
+    history = [resp["ctx"] for resp in current_segment(r)]
     overall_growth, last5_growth, last10_growth = calculate_growth_rates(history)
 
     current_state = calc_current_state(r, ctx_limit)
@@ -336,10 +360,17 @@ def main() -> None:
     print(format_compaction_timeline(timeline_data))
 
     print(
-        format_growth_analysis(overall_growth, last5_growth, last10_growth, ctx_limit)
+        format_growth_analysis(
+            overall_growth, last5_growth, last10_growth, current_state["until_compact"],
+            compacted=r["compact_count"] > 0,
+        )
     )
 
-    breakdown_data = calc_per_turn_breakdown(r, ctx_limit, overall_growth)
+    # The breakdown spans the last 15 responses, across a compaction too: a
+    # segment too young for a rate falls back to the session's typical step.
+    breakdown_data = calc_per_turn_breakdown(
+        r, ctx_limit, overall_growth if overall_growth > 0 else typical_growth(r["context_history"])
+    )
     print(format_per_turn_breakdown(breakdown_data))
 
     rec_data = calc_recommendations(

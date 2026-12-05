@@ -144,6 +144,9 @@ def parse_transcript(path):
     segment_peak = 0  # largest context seen since the last compaction
     snapshot_limit = None  # window of the last finished segment that had a response
     counted_usage = {}  # response ID -> usage already added to the totals
+    seen_responses = set()  # response IDs already counted
+    thinking_responses = set()  # response IDs already counted as thinking
+    response_at = {}  # response ID -> (per_response index, context_history index or None)
     subagents = set()
     agent_labels = {}  # tool_use_id -> description
     current_turn = 0
@@ -271,7 +274,12 @@ def parse_transcript(path):
             msg = obj["message"]
             content = msg.get("content", [])
             usage = msg.get("usage", {})
-            r["responses"] += 1
+            # One response spans a line per content block: count it once.
+            msg_id = msg.get("id")
+            if not msg_id or msg_id not in seen_responses:
+                r["responses"] += 1
+                if msg_id:
+                    seen_responses.add(msg_id)
             r["last_assist_ts"] = ts
             r["waiting_for_response"] = False
             has_thinking = False
@@ -359,14 +367,19 @@ def parse_transcript(path):
                                         trace_entry = name.lower()
                                         r["event_log"].append((ts, trace_entry))
                                 r["recent_tools"].append(trace_entry)
-            if has_thinking:
+            if has_thinking and not (msg_id and msg_id in thinking_responses):
                 r["thinking_count"] += 1
                 r["turn_thinking"] += 1
-            if usage:
-                inp_t = usage.get("input_tokens", 0)
-                cache_r = usage.get("cache_read_input_tokens", 0)
-                cache_c = usage.get("cache_creation_input_tokens", 0)
-                out_t = usage.get("output_tokens", 0)
+                if msg_id:
+                    thinking_responses.add(msg_id)
+            usage = usage or {}
+            inp_t = usage.get("input_tokens") or 0
+            cache_r = usage.get("cache_read_input_tokens") or 0
+            cache_c = usage.get("cache_creation_input_tokens") or 0
+            out_t = usage.get("output_tokens") or 0
+            # A synthetic message (an error, an interrupted request) carries
+            # all-zero usage: it says nothing about the context size.
+            if inp_t + cache_r + cache_c + out_t > 0:
                 # A response spans one transcript line per content block, each
                 # repeating its usage: add it to the totals only once.
                 new = uncounted_usage(counted_usage, msg)
@@ -395,12 +408,27 @@ def parse_transcript(path):
                             r["tokens_wasted"] += headroom + summary
                 # Track per-turn context (last snapshot per turn wins)
                 r["context_per_turn"][current_turn] = ctx
+                # One sparkline bar and one per_response row per response; a
+                # later line of the same response only raises what it reports.
+                at = response_at.get(msg_id) if msg_id else None
+                if at is None:
+                    r["per_response"].append({
+                        "turn": current_turn, "ctx": ctx, "output": out_t,
+                        "timestamp": ts,
+                    })
+                    at = (len(r["per_response"]) - 1, None)
+                else:
+                    stored = r["per_response"][at[0]]
+                    stored["ctx"] = max(stored["ctx"], ctx)
+                    stored["output"] = max(stored["output"], out_t)
                 if out_t > 0:
-                    r["context_history"].append(out_t)
-                r["per_response"].append({
-                    "turn": current_turn, "ctx": ctx, "output": out_t,
-                    "timestamp": ts,
-                })
+                    if at[1] is None:
+                        r["context_history"].append(out_t)
+                        at = (at[0], len(r["context_history"]) - 1)
+                    else:
+                        r["context_history"][at[1]] = max(r["context_history"][at[1]], out_t)
+                if msg_id:
+                    response_at[msg_id] = at
 
         # Compaction
         if (etype == "summary" or

@@ -187,6 +187,34 @@ class TestTranscriptParsing(unittest.TestCase):
             self.assertIn("/tmp/a.py", m["files_touched"])
             self.assertEqual(m["subagent_count"], 1)
 
+    def test_response_split_over_lines_is_counted_once(self):
+        def line(msg_id, kind, output=10):
+            return {"type": "assistant", "message": {
+                "id": msg_id, "content": [{"type": kind}],
+                "usage": {"input_tokens": 1, "cache_read_input_tokens": 1000, "output_tokens": output}}}
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "t.jsonl")
+            _write_jsonl(p, [
+                {"type": "user", "message": {"content": [{"type": "text", "text": "hi"}]}},
+                line("msg_1", "thinking"), line("msg_1", "thinking"), line("msg_1", "text"),
+                line("msg_2", "text", output=20),
+                {"type": "assistant", "message": {"id": "msg_3", "content": [{"type": "text"}],
+                 "usage": {"input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 0}}},
+            ])
+            m = transcript.parse_transcript(p, context_limit=400_000)
+        self.assertEqual(m["thinking_count"], 1)
+        self.assertEqual(m["context_history"], [10, 20])
+        self.assertEqual(m["cache_read_tokens_total"], 2000)
+        # The zero-usage synthetic line is not a context snapshot.
+        self.assertEqual(m["context_per_turn"], [(1, 1021)])
+
+    def test_compaction_tick_follows_the_percentage_override(self):
+        with mock.patch.dict(os.environ, {"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50"}):
+            self.assertEqual(calculations.calculate_context_metrics(100_000, 400_000)["compact_ratio"], 0.5)
+        with mock.patch.dict(os.environ):
+            os.environ.pop("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", None)
+            self.assertAlmostEqual(calculations.calculate_context_metrics(100_000, 400_000)["compact_ratio"], 0.9175)
+
     def test_compaction_prediction_and_efficiency(self):
         metrics = {
             "context_per_turn": [(1, 1000), (2, 1300), (3, 1700)],

@@ -21,6 +21,7 @@ from .models import (
     cache_write_cost,
 )
 from .context_window import (
+    compaction_ceiling,
     get_auto_compact_window,
     widen_for_overshoot,
     window_from_used_percentage,
@@ -44,6 +45,7 @@ __all__ = [
     "COMPACT_BUFFER",
     "get_context_limit",
     "get_default_auto_compact_window",
+    "compaction_ceiling",
     "get_auto_compact_window",
     "widen_for_overshoot",
     "window_from_used_percentage",

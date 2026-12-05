@@ -13,6 +13,7 @@ from .constants import (
     window_from_used_percentage,
 )
 from .debug import debug_log
+from claude_tui_core.models import uncounted_usage
 
 
 class InputData(TypedDict):
@@ -154,23 +155,34 @@ def _update_turn_state(obj, result):
         result["current_turn_file_edits"] = {}
 
 
-def _update_usage_metrics(obj, result):
-    if obj.get("type") != "assistant" or "message" not in obj or "usage" not in obj["message"]:
+def _update_usage_metrics(obj, result, seen):
+    """Totals, context snapshots and the output sparkline from one assistant line.
+
+    A response spans one line per content block, each repeating its usage:
+    `seen` keeps what was already counted per response ID, so totals take a
+    response once and it draws one sparkline bar.
+    """
+    if obj.get("type") != "assistant" or "message" not in obj or not obj["message"].get("usage"):
         return
-    usage = obj["message"]["usage"]
-    result["input_tokens_total"] += usage.get("input_tokens", 0)
-    result["cache_read_tokens_total"] += usage.get("cache_read_input_tokens", 0)
-    result["cache_creation_tokens_total"] += usage.get("cache_creation_input_tokens", 0)
-    result["output_tokens_total"] += usage.get("output_tokens", 0)
+    msg = obj["message"]
+    usage = msg["usage"]
     keys_ctx = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"]
-    ctx_snapshot = sum(usage.get(k, 0) for k in keys_ctx)
+    ctx_snapshot = sum(usage.get(k) or 0 for k in keys_ctx)
+    if ctx_snapshot == 0:
+        # A synthetic message (an error, an interrupted request): no context size.
+        return
+    new = uncounted_usage(seen["counted"], msg)
+    result["input_tokens_total"] += new["input_tokens"]
+    result["cache_read_tokens_total"] += new["cache_read_input_tokens"]
+    result["cache_creation_tokens_total"] += new["cache_creation_input_tokens"]
+    result["output_tokens_total"] += new["output_tokens"]
     result["_pre_compact_ctx"] = ctx_snapshot
     result["_segment_peak"] = max(result["_segment_peak"], ctx_snapshot)
     if result["context_at_last_compact"] == -1:
         result["context_at_last_compact"] = ctx_snapshot
         if result["compact_count"] > 0 and result.get("_ctx_before_compact", 0) > 0:
             pre = result["_ctx_before_compact"]
-            cache_r = usage.get("cache_read_input_tokens", 0)
+            cache_r = usage.get("cache_read_input_tokens") or 0
             headroom = max(0, result["_segment_limit"] - pre)
             summary = max(0, ctx_snapshot - cache_r)
             result["tokens_wasted"] += headroom + summary
@@ -179,9 +191,17 @@ def _update_usage_metrics(obj, result):
         result["context_per_turn"][-1] = (turn, ctx_snapshot)
     else:
         result["context_per_turn"].append((turn, ctx_snapshot))
-    out_tok = usage.get("output_tokens", 0)
+    out_tok = usage.get("output_tokens") or 0
     if out_tok > 0:
-        result["context_history"].append(out_tok)
+        msg_id = msg.get("id")
+        at = seen["history_at"].get(msg_id) if msg_id else None
+        history = result["context_history"]
+        if at is None:
+            history.append(out_tok)
+            if msg_id:
+                seen["history_at"][msg_id] = len(history) - 1
+        else:
+            history[at] = max(history[at], out_tok)
 
 
 def _apply_compaction_state(obj, result, segment_window, model_limit):
@@ -232,9 +252,10 @@ def _record_tool_use(block, result, active_subagents):
             active_subagents.add(task_id)
 
 
-def _update_tool_activity(obj, result, active_subagents):
+def _update_tool_activity(obj, result, active_subagents, seen):
     if obj.get("type") != "assistant" or "message" not in obj:
         return
+    msg_id = obj["message"].get("id")
     content = obj["message"].get("content", [])
     has_thinking = False
     if isinstance(content, list):
@@ -245,8 +266,11 @@ def _update_tool_activity(obj, result, active_subagents):
                 has_thinking = True
             if block.get("type") == "tool_use":
                 _record_tool_use(block, result, active_subagents)
-    if has_thinking:
+    # Count a response once, however many lines its thinking spans.
+    if has_thinking and not (msg_id and msg_id in seen["thinking"]):
         result["thinking_count"] += 1
+        if msg_id:
+            seen["thinking"].add(msg_id)
 
 
 def _update_tool_errors(obj, result):
@@ -279,11 +303,12 @@ def parse_transcript(transcript_path, context_limit=None, model_context_limit=No
         return result
 
     active_subagents = set()
+    seen = {"counted": {}, "history_at": {}, "thinking": set()}
     for obj in _iter_json_objects(lines):
         _update_turn_state(obj, result)
-        _update_usage_metrics(obj, result)
+        _update_usage_metrics(obj, result, seen)
         _apply_compaction_state(obj, result, context_limit, model_context_limit)
-        _update_tool_activity(obj, result, active_subagents)
+        _update_tool_activity(obj, result, active_subagents, seen)
         _update_tool_errors(obj, result)
 
     result["subagent_count"] = len(active_subagents)

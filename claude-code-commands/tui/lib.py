@@ -17,7 +17,11 @@ from claude_tui_core.models import (
     uncounted_usage,
     cache_write_cost,
 )
-from claude_tui_core.context_window import get_auto_compact_window, widen_for_overshoot
+from claude_tui_core.context_window import (
+    compaction_ceiling,
+    get_auto_compact_window,
+    widen_for_overshoot,
+)
 from claude_tui_components.utils import format_tokens
 
 
@@ -305,10 +309,10 @@ def calc_usage(usage: Any) -> Optional[dict[str, int]]:
     if not usage:
         return None
 
-    inp_t = usage.get("input_tokens", 0)
-    cache_r = usage.get("cache_read_input_tokens", 0)
-    cache_c = usage.get("cache_creation_input_tokens", 0)
-    out_t = usage.get("output_tokens", 0)
+    inp_t = usage.get("input_tokens") or 0
+    cache_r = usage.get("cache_read_input_tokens") or 0
+    cache_c = usage.get("cache_creation_input_tokens") or 0
+    out_t = usage.get("output_tokens") or 0
 
     return {
         "input": inp_t,
@@ -352,9 +356,28 @@ def calc_response_context(
         "ctx": usage["total"],
         "input": usage["input"],
         "cache_read": usage["cache_read"],
+        "cache_creation": usage["cache_creation"],
+        "cache_creation_1h": usage["cache_creation_1h"],
         "output": usage["output"],
         "timestamp": ts,
     }
+
+
+_SNAPSHOT_COUNTERS = ("ctx", "input", "cache_read", "cache_creation", "cache_creation_1h", "output")
+
+
+def current_segment(r: dict[str, Any]) -> list[dict[str, Any]]:
+    """The per-response snapshots since the last compaction.
+
+    context_history holds one entry per per_response row, plus a None marker
+    at each compaction, so the rows before the last marker are counted there.
+    """
+    history = r["context_history"]
+    markers = [i for i, v in enumerate(history) if v is None]
+    if not markers:
+        return list(r["per_response"])
+    before = sum(1 for v in history[: markers[-1]] if v is not None)
+    return r["per_response"][before:]
 
 
 def merge_response_context(
@@ -425,6 +448,8 @@ def parse_transcript(path: str) -> dict[str, Any]:
     segment_peak = 0  # largest context seen since the last compaction
     # response ID -> where its snapshot sits in per_response / context_history
     snapshot_at: dict = {}
+    seen_responses: set = set()  # response IDs already counted
+    thinking_responses: set = set()  # response IDs already counted as thinking
 
     for line in lines:
         obj = parse_json_line(line)
@@ -451,16 +476,23 @@ def parse_transcript(path: str) -> dict[str, Any]:
             content = msg.get("content", [])
             usage = msg.get("usage", {})
 
-            data["responses"] += 1
+            # A response spans one transcript line per content block, each
+            # repeating its usage. Counts, totals and the per-response list
+            # take a response once; a repeat only confirms the context size.
+            msg_id = msg.get("id")
+            if not msg_id or msg_id not in seen_responses:
+                data["responses"] += 1
+                if msg_id:
+                    seen_responses.add(msg_id)
 
             tool_data = calc_tool_uses(content)
+            if tool_data["has_thinking"] and msg_id:
+                if msg_id in thinking_responses:
+                    tool_data["has_thinking"] = False
+                thinking_responses.add(msg_id)
             data = merge_tool_uses(data, tool_data)
             data["subagents"] = data.get("subagents", set()) | tool_data["subagent_ids"]
 
-            # A response spans one transcript line per content block, each
-            # repeating its usage. Totals and the per-response list take a
-            # response once; a repeat only confirms the current context size.
-            msg_id = msg.get("id")
             repeat = bool(msg_id) and msg_id in counted_usage
             usage_data = calc_usage(usage)
             if usage_data:
@@ -472,7 +504,11 @@ def parse_transcript(path: str) -> dict[str, Any]:
                     "cache_creation_1h": new["cache_creation_1h_input_tokens"],
                     "output": new["output_tokens"],
                 })
-                ctx_data = calc_response_context(usage_data, data["turns"], ts)
+                # A synthetic message (an error, an interrupted request) has
+                # all-zero usage: it says nothing about the context size.
+                ctx_data = None
+                if usage_data["total"] > 0:
+                    ctx_data = calc_response_context(usage_data, data["turns"], ts)
                 if not repeat:
                     data = merge_response_context(data, ctx_data)
                     if msg_id and ctx_data is not None:
@@ -481,18 +517,16 @@ def parse_transcript(path: str) -> dict[str, Any]:
                             len(data["context_history"]) - 1,
                         )
                 elif ctx_data is not None and msg_id in snapshot_at:
-                    # A later line of the same response that reports more
-                    # replaces the snapshot stored for it.
+                    # A later line of the same response can report more of any
+                    # counter (or add the cache TTL split): keep the largest.
                     at_response, at_history = snapshot_at[msg_id]
                     stored = data["per_response"][at_response]
-                    if ctx_data["ctx"] > stored["ctx"] or ctx_data["output"] > stored["output"]:
-                        data["per_response"][at_response] = ctx_data
-                        data["context_history"][at_history] = ctx_data["ctx"]
+                    for key in _SNAPSHOT_COUNTERS:
+                        stored[key] = max(stored.get(key, 0), ctx_data[key])
+                    data["context_history"][at_history] = stored["ctx"]
                 if ctx_data is not None:
                     data["last_context"] = ctx_data["ctx"]
                     segment_peak = max(segment_peak, ctx_data["ctx"])
-            else:
-                data["last_context"] = 0
 
         if is_compaction_event(obj):
             compaction = calc_compaction(
@@ -538,6 +572,19 @@ def get_pricing(model: str) -> dict[str, float]:
         if key in model:
             return p
     return MODEL_PRICING["claude-sonnet-4-6"]
+
+
+def tokens_until_compaction(last_context: int, ctx_limit: int) -> int:
+    """Tokens the session can still add before it compacts, never negative."""
+    return max(0, int(compaction_ceiling(ctx_limit) - last_context))
+
+
+def cache_write_rate(tokens: dict[str, int], cost: dict[str, float], pricing: dict[str, float]) -> float:
+    """Effective $/M paid for cache writes: 5-minute and 1-hour writes are priced apart."""
+    written = tokens.get("cache_creation", 0)
+    if written > 0:
+        return cost["cache_write"] / written * 1_000_000
+    return pricing["cache_write"]
 
 
 def calc_cost(
