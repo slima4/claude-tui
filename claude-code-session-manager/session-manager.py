@@ -50,7 +50,7 @@ DIM = "\033[2m"
 
 from claude_tui_core.models import (
     MODEL_PRICING,
-    uncounted_usage,
+    ResponseCounter,
     cache_write_cost,
 )
 
@@ -118,7 +118,7 @@ def quick_parse(transcript_path):
     cache_creation_total = 0
     cache_creation_1h_total = 0  # share written to the 1-hour cache
     output_total = 0
-    counted_usage = {}  # response ID -> usage already added to the totals
+    counter = ResponseCounter()  # each response's usage added once, not once per line
 
     try:
         with open(transcript_path, "r") as f:
@@ -175,7 +175,7 @@ def quick_parse(transcript_path):
                 ):
                     # One transcript line per content block, each repeating
                     # the response's usage: count a response once.
-                    usage = uncounted_usage(counted_usage, obj["message"])
+                    usage = counter.add_usage(obj["message"])
                     input_total += usage["input_tokens"]
                     cache_read_total += usage["cache_read_input_tokens"]
                     cache_creation_total += usage["cache_creation_input_tokens"]

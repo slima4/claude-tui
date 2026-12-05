@@ -257,8 +257,26 @@ class TestContextWindow(unittest.TestCase):
                       {"modelSettings": {"claude-fable-5-2": {"autoCompactWindow": 700_000}}})
                 self.assertEqual(get("claude-fable-5-2", project_dir=project), 700_000)
                 # The env block of a project file counts as well.
-                write(local, {"env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "250k"}})
+                write(local, {"env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "250k",
+                                      "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50"}})
                 self.assertEqual(get("claude-fable-5-2", project_dir=project), 250_000)
+                os.environ.pop("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", None)
+                self.assertEqual(context_window.compaction_ceiling(400_000, project), 200_000)
+                self.assertEqual(context_window.compaction_ceiling(400_000), 367_000)
+
+    def test_settings_rewritten_within_one_clock_tick(self):
+        with tempfile.TemporaryDirectory() as user:
+            path = os.path.join(user, "settings.json")
+            with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": user}):
+                os.environ.pop("CLAUDE_CODE_AUTO_COMPACT_WINDOW", None)
+                with open(path, "w") as f:
+                    json.dump({"autoCompactWindow": 300_000}, f)
+                stamp = os.stat(path).st_mtime_ns
+                self.assertEqual(context_window.get_auto_compact_window("claude-fable-5-2"), 300_000)
+                with open(path, "w") as f:
+                    json.dump({"autoCompactWindow": 500_000, "theme": "dark"}, f)
+                os.utime(path, ns=(stamp, stamp))  # same mtime as the first write
+                self.assertEqual(context_window.get_auto_compact_window("claude-fable-5-2"), 500_000)
 
     def test_response_counter(self):
         from claude_tui_core.models import ResponseCounter

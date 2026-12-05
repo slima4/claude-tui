@@ -473,6 +473,7 @@ def parse_transcript(path):
     else:
         r["context_limit"] = widen_for_overshoot(window, model_limit, segment_peak)
     r["model_context_limit"] = model_limit
+    r["project_dir"] = session_cwd  # for the project's own Claude Code settings
     return r
 
 # ── Formatting helpers ────────────────────────────────────────────────

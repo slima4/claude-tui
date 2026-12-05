@@ -563,6 +563,7 @@ def parse_transcript(path: str) -> dict[str, Any]:
         if peak > 0:
             snapshot_limit = evt["limit"]
     data["model_context_limit"] = model_limit
+    data["project_dir"] = session_cwd  # for the project's own Claude Code settings
     if segment_peak == 0 and snapshot_limit is not None:
         # Nothing has arrived since the last compaction, so last_context is
         # still the snapshot from before it: keep that segment's window.
@@ -583,9 +584,9 @@ def get_pricing(model: str) -> dict[str, float]:
     return MODEL_PRICING["claude-sonnet-4-6"]
 
 
-def tokens_until_compaction(last_context: int, ctx_limit: int) -> int:
+def tokens_until_compaction(last_context: int, ctx_limit: int, project_dir: str | None = None) -> int:
     """Tokens the session can still add before it compacts, never negative."""
-    return max(0, int(compaction_ceiling(ctx_limit) - last_context))
+    return max(0, int(compaction_ceiling(ctx_limit, project_dir) - last_context))
 
 
 def cache_write_rate(tokens: dict[str, int], cost: dict[str, float], pricing: dict[str, float]) -> float:

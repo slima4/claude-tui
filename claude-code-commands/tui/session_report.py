@@ -30,7 +30,7 @@ def main():
         turns_spanned = segment[-1]["turn"] - segment[0]["turn"]
         growth = (segment[-1]["ctx"] - segment[0]["ctx"]) / turns_spanned if turns_spanned > 0 else 0
         if growth > 0:
-            remaining = tokens_until_compaction(r["last_context"], ctx_limit)
+            remaining = tokens_until_compaction(r["last_context"], ctx_limit, r.get("project_dir") or None)
             turns_left = str(int(remaining / growth))
 
     W = 40  # value column width

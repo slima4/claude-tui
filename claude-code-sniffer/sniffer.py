@@ -961,6 +961,7 @@ def main():
         # leak the log file and leave a stale port file behind.
         port_file.unlink(missing_ok=True)
         server.close()
+        server.server_close()
 
 
 if __name__ == "__main__":

@@ -222,6 +222,24 @@ class TestTranscriptParsing(unittest.TestCase):
         self.assertIn("W 48%", plain)
         self.assertIn("F 92%", plain)
         self.assertIn("Fable", plain)
+        # A config saved before the scoped bars existed that hides the weekly
+        # bar hides them too; an explicit entry wins.
+        def visible_with(custom):
+            def get_setting(*keys, default=None):
+                node = {"custom": custom}
+                for key in keys:
+                    if not isinstance(node, dict) or key not in node:
+                        return default
+                    node = node[key]
+                return node
+            with mock.patch.object(render, "get_setting", get_setting), \
+                    mock.patch.object(render, "is_visible",
+                                      lambda line, comp: get_setting("custom", line, comp, default=True)):
+                return render._scoped_visible()
+        self.assertTrue(visible_with({}))
+        self.assertFalse(visible_with({"line3": {"usage_weekly": False}}))
+        self.assertTrue(visible_with({"line3": {"usage_weekly": False, "usage_scoped": True}}))
+        self.assertFalse(visible_with({"line3": {"usage_scoped": False}}))
 
     def test_compaction_tick_follows_the_percentage_override(self):
         with mock.patch.dict(os.environ, {"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50"}):

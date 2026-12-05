@@ -20,6 +20,7 @@ from claude_tui_core.context_window import compaction_pre_tokens
 class InputData(TypedDict):
     model: str
     cwd: str
+    project_dir: str
     transcript_path: str
     session_id: str
     context_tokens: int
@@ -73,12 +74,14 @@ def parse_input_data(data: dict) -> InputData:
     # used_percentage is measured against it, which settles whether this
     # session is on the expected window, the full one, or a custom size.
     workspace = data.get("workspace") or {}
-    project_dir = workspace.get("project_dir") or workspace.get("current_dir") or data.get("cwd")
-    expected = get_auto_compact_window(model_id, model_limit, project_dir)
+    project_dir = workspace.get("project_dir") or workspace.get("current_dir") or data.get("cwd") or ""
+    expected = get_auto_compact_window(model_id, model_limit, project_dir or None)
     window = window_from_used_percentage(tokens, used_percentage, expected, model_limit)
     return {
         "model": model.get("display_name", "unknown"),
-        "cwd": os.path.basename((data.get("workspace") or {}).get("current_dir") or ""),
+        "cwd": os.path.basename(workspace.get("current_dir") or ""),
+        # Where the project's own Claude Code settings live.
+        "project_dir": project_dir,
         "transcript_path": data.get("transcript_path") or "",
         "session_id": (data.get("session_id") or "")[:8],
         # context_window.total_input_tokens already = input + cache_creation +

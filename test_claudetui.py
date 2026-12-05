@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -325,6 +326,9 @@ class TestCustomModeDetection(unittest.TestCase):
         # Everything visible, or nothing saved, is full mode.
         self.assertFalse(mode.has_custom_components({"line1": {"model": True}, "widget": "matrix"}))
         self.assertFalse(mode.has_custom_components({}))
+        # `-b 10` saves only the buffer.
+        self.assertTrue(mode.has_custom_components({"buffer": 10}))
+        self.assertFalse(mode.has_custom_components({"buffer": 30}))
 
 
 class TestChurnPathMatching(unittest.TestCase):
@@ -349,9 +353,30 @@ class TestChurnPathMatching(unittest.TestCase):
                     edit("src/a.py", cwd=real),            # relative, from the session cwd
                     edit(os.path.join(link, "a.py")),      # through a symlink
                     edit(os.path.join(real, "src", "b.py")),
+                    # Malformed entries are skipped, not fatal.
+                    edit(["not", "a", "path"]),
+                    edit("bad\x00path"),
+                    edit("src/a.py", cwd=42),
+                    json.dumps({"type": "assistant", "message": {"content": [
+                        {"type": "tool_use", "name": "Edit", "input": "a.py"}]}}),
+                    json.dumps(["a", "list"]),
+                    json.dumps({"type": "assistant", "message": "text"}),
                 ]) + "\n")
             edits, sessions = churn.get_file_churn(target, [transcript], real)
-        self.assertEqual((edits, sessions), (3, 1))
+        # The non-string cwd falls back to the hook's cwd, so that one counts.
+        self.assertEqual((edits, sessions), (4, 1))
+
+    def test_project_directory_name(self):
+        churn = _load_script("pre_edit_churn", "claude-code-hooks/pre-edit-churn.py")
+        with tempfile.TemporaryDirectory() as home:
+            projects = os.path.join(home, "projects")
+            # Claude Code turns every character but letters and digits into "-".
+            folder = os.path.join(projects, "-Users-x-my-app-v1-0")
+            os.makedirs(folder)
+            open(os.path.join(folder, "s.jsonl"), "w").close()
+            with mock.patch.object(churn, "get_projects_dir", return_value=Path(projects)):
+                found = churn.find_project_transcripts("/Users/x/my_app.v1.0")
+        self.assertEqual([p.name for p in found], ["s.jsonl"])
 
 
 if __name__ == "__main__":

@@ -25,7 +25,7 @@ AUTO_COMPACT_PCT_ENV = "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"
 _OVERSHOOT = 1.25
 _MIN_PCT_FOR_ESTIMATE = 5
 
-_JSON_CACHE = {}  # path -> (mtime, parsed settings)
+_JSON_CACHE = {}  # path -> ((inode, mtime_ns, size), parsed settings)
 
 
 def _claude_settings_path():
@@ -36,12 +36,16 @@ def _claude_settings_path():
 def _load_settings_file(path):
     """A Claude Code settings file as a dict, re-read when it changes."""
     try:
-        mtime = os.path.getmtime(path)
+        st = os.stat(path)
     except OSError:
         _JSON_CACHE.pop(path, None)
         return {}
+    # More than the mtime: two writes inside one tick of a coarse filesystem
+    # clock share one, so a change of size or (for a save by rename) of inode
+    # counts too.
+    key = (st.st_ino, st.st_mtime_ns, st.st_size)
     cached = _JSON_CACHE.get(path)
-    if cached and cached[0] == mtime:
+    if cached and cached[0] == key:
         return cached[1]
     try:
         with open(path, "r") as f:
@@ -49,7 +53,7 @@ def _load_settings_file(path):
     except (OSError, ValueError):
         data = {}
     data = data if isinstance(data, dict) else {}
-    _JSON_CACHE[path] = (mtime, data)
+    _JSON_CACHE[path] = (key, data)
     return data
 
 
@@ -115,8 +119,9 @@ def configured_auto_compact_window(model_id, project_dir=None):
 
     Follows Claude Code's precedence: the environment variable, then the
     per-model entry `/autocompact` saves under `modelSettings`, then the
-    top-level `autoCompactWindow`. Only user settings are read; a window set
-    for one launch or in project and managed settings is not visible here.
+    top-level `autoCompactWindow`. The project's settings files (when
+    `project_dir` is given) are read ahead of the user's; managed settings and
+    a window set for one launch are not visible here.
     """
     layers = _settings_layers(project_dir)
     from_env = parse_token_count(claude_env_setting(AUTO_COMPACT_WINDOW_ENV, project_dir))
@@ -166,23 +171,23 @@ def get_auto_compact_window(model_id, context_limit=None, project_dir=None):
     return min(window, context_limit) if context_limit > 0 else window
 
 
-def compaction_ceiling(window):
+def compaction_ceiling(window, project_dir=None):
     """Context size at which a session in `window` compacts.
 
     The window less COMPACT_BUFFER, or earlier when
-    CLAUDE_AUTOCOMPACT_PCT_OVERRIDE (environment, else the `env` block of the
-    user settings) sets a lower percentage.
+    CLAUDE_AUTOCOMPACT_PCT_OVERRIDE (environment, else the `env` blocks of
+    the project's and the user's settings) sets a lower percentage.
     """
     ceiling = window - COMPACT_BUFFER
-    pct = auto_compact_pct()
+    pct = auto_compact_pct(project_dir)
     if pct is not None:
         ceiling = min(ceiling, window * pct / 100)
     return ceiling
 
 
-def auto_compact_pct():
+def auto_compact_pct(project_dir=None):
     """CLAUDE_AUTOCOMPACT_PCT_OVERRIDE as a whole percentage 1-100, or None."""
-    value = claude_env_setting(AUTO_COMPACT_PCT_ENV)
+    value = claude_env_setting(AUTO_COMPACT_PCT_ENV, project_dir)
     text = str(value).strip() if value is not None else ""
     # isdigit() alone accepts superscripts and other digits int() rejects.
     if not (text.isascii() and text.isdigit()):

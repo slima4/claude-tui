@@ -62,8 +62,9 @@ def main():
     )
 
     ctx_used = basic["context_tokens"]
+    project_dir = basic["project_dir"] or None
     ctx_metrics = calculate_context_metrics(
-        ctx_used, context_limit, basic["used_percentage"]
+        ctx_used, context_limit, basic["used_percentage"], project_dir
     )
     ratio = ctx_metrics["ratio"]
 
@@ -99,6 +100,7 @@ def main():
         compact_prediction=calculate_compaction_prediction(
             ctx_used, context_limit, metrics["turns_since_compact"],
             metrics, ratio, detailed=term_cols_padded >= 140,
+            project_dir=project_dir,
         ),
         sparkline_part=build_sparkline(metrics["context_history"], width=spark_width),
         cost_str=f"${cost:.2f}" if cost >= 0.01 else "<$0.01",

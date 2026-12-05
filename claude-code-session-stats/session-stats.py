@@ -149,6 +149,7 @@ def parse_session(transcript_path):
 
     subagents = set()
     counter = ResponseCounter()  # each response counted once, not once per line
+    point_at = {}  # response ID -> its index in context_over_time
 
     for line in lines:
         line = line.strip()
@@ -217,10 +218,16 @@ def parse_session(transcript_path):
                 # A synthetic line (error, interrupted request) has all-zero
                 # usage and is no context snapshot.
                 if timestamp and context_size > 0:
-                    report["context_over_time"].append({
-                        "time": timestamp,
-                        "tokens": context_size,
-                    })
+                    # One point per response, however many lines it spans.
+                    msg_id = msg.get("id")
+                    points = report["context_over_time"]
+                    if msg_id and msg_id in point_at:
+                        point = points[point_at[msg_id]]
+                        point["tokens"] = max(point["tokens"], context_size)
+                    else:
+                        if msg_id:
+                            point_at[msg_id] = len(points)
+                        points.append({"time": timestamp, "tokens": context_size})
 
             # Tool usage and file tracking
             content = msg.get("content", [])

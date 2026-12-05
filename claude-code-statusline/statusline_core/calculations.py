@@ -37,7 +37,8 @@ def format_duration_ms(duration_ms):
 
 
 def calculate_context_metrics(
-    ctx_used: int, context_limit: int, used_percentage: float | None = None
+    ctx_used: int, context_limit: int, used_percentage: float | None = None,
+    project_dir: str | None = None,
 ) -> ContextMetrics:
     # `context_limit` is the window the session compacts in, the same one
     # Claude Code's used_percentage and /context count against. Tokens over
@@ -49,7 +50,7 @@ def calculate_context_metrics(
         ratio = used_percentage / 100
     else:
         ratio = 0
-    compact_ratio = compaction_ceiling(context_limit) / context_limit if context_limit > 0 else 0.83
+    compact_ratio = compaction_ceiling(context_limit, project_dir) / context_limit if context_limit > 0 else 0.83
     return {"ratio": ratio, "compact_ratio": compact_ratio}
 
 
@@ -94,8 +95,8 @@ def format_context_trend(metrics: dict) -> str:
     return f"{GRAY}CTX →{magnitude}{RESET}{GRAY}/t{RESET}"
 
 
-def _get_compact_ceiling(context_limit: int) -> float:
-    return compaction_ceiling(context_limit)
+def _get_compact_ceiling(context_limit: int, project_dir: str | None = None) -> float:
+    return compaction_ceiling(context_limit, project_dir)
 
 
 def _estimate_context_growth_per_turn(turn_contexts: list[int], ctx_used: int, turns_since: int, baseline: int) -> float:
@@ -142,10 +143,11 @@ def calculate_compaction_prediction(
     metrics: dict,
     ratio: float,
     detailed: bool = True,
+    project_dir: str | None = None,
 ) -> str:
     if turns_since < 2 or ratio <= 0 or ratio >= 1.0:
         return ""
-    remaining_tokens = _get_compact_ceiling(context_limit) - ctx_used
+    remaining_tokens = _get_compact_ceiling(context_limit, project_dir) - ctx_used
     growth_per_turn = _estimate_context_growth_per_turn(
         [ctx for _, ctx in metrics["context_per_turn"]],
         ctx_used,

@@ -286,7 +286,8 @@ def save_config(cfg):
 
 
 def has_custom_components(custom):
-    """Whether the custom config changes anything: a hidden component or another widget.
+    """Whether the custom config changes anything: a hidden component, another
+    widget or another right-edge buffer.
 
     A component is visible unless set to False, so `--hide` saves only False
     entries and a config of all True entries looks the same as full mode.
@@ -295,7 +296,9 @@ def has_custom_components(custom):
         values = custom.get(line, {})
         if isinstance(values, dict) and any(v is False for v in values.values()):
             return True
-    return custom.get("widget", "matrix") != "matrix"
+    if custom.get("buffer", 30) != 30:
+        return True
+    return get_widget(custom) != "matrix"
 
 
 def get_toggle(custom, comp_id, line):
