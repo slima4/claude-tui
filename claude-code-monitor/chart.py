@@ -194,6 +194,13 @@ def _render_vertical_chart(segments, num_compactions, w, h, context_limit=DEFAUL
         useful_rows = total_rows - system_rows - summary_rows - headroom_rows
         if useful_rows < 0:
             useful_rows = 0
+        if total_t > 0 and total_rows == 0:
+            # Too small for a row once another segment stretches the scale:
+            # keep it in sight with one row, drawn as its largest part.
+            parts = ("system", "summary", "useful", "headroom")
+            largest = max(parts, key=lambda part: seg[part])
+            system_rows, summary_rows, useful_rows, headroom_rows = (int(part == largest) for part in parts)
+            total_rows = 1
         cols.append((system_rows, summary_rows, useful_rows, headroom_rows, total_rows))
 
     # Y-axis labels

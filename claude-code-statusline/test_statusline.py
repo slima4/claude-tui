@@ -127,6 +127,9 @@ class TestTranscriptParsing(unittest.TestCase):
     def test_window_survives_a_full_or_malformed_percentage(self):
         # One large turn past the window just before compaction: still 400K.
         self.assertEqual(self._window("claude-fable-5-2", 420_000, 100), 400_000)
+        # A full bar on the model's own window is still that window.
+        self.assertEqual(self._window("claude-fable-5-2", 990_000, 99), 1_000_000)
+        self.assertEqual(self._window("claude-fable-5-2", 1_000_000, 100), 1_000_000)
         # Not a number: nothing to learn from it.
         self.assertEqual(self._window("claude-fable-5-2", 232_636, "58"), 400_000)
         self.assertEqual(self._window("claude-fable-5-2", 232_636, True), 400_000)

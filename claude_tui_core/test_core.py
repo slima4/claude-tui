@@ -126,11 +126,10 @@ class TestModels(unittest.TestCase):
         first = uncounted_usage(counted, {"id": "msg_1", "usage": usage})
         self.assertEqual(first["cache_read_input_tokens"], 100_000)
         self.assertEqual(first["output_tokens"], 500)
-        self.assertEqual(split_cache_creation(first), (0, 2_000))
+        self.assertEqual(first["cache_creation_input_tokens"], 2_000)
+        self.assertEqual(first["cache_creation_1h_input_tokens"], 2_000)
         repeat = uncounted_usage(counted, {"id": "msg_1", "usage": usage})
-        self.assertEqual([repeat[k] for k in ("input_tokens", "cache_read_input_tokens",
-                                              "cache_creation_input_tokens", "output_tokens")], [0, 0, 0, 0])
-        self.assertEqual(split_cache_creation(repeat), (0, 0))
+        self.assertEqual(set(repeat.values()), {0})
         # A later line that reports more adds only the difference.
         grown = uncounted_usage(counted, {"id": "msg_1", "usage": dict(usage, output_tokens=800)})
         self.assertEqual(grown["output_tokens"], 300)
@@ -140,6 +139,20 @@ class TestModels(unittest.TestCase):
         for _ in range(2):
             self.assertEqual(uncounted_usage(counted, {"usage": usage})["output_tokens"], 500)
         self.assertEqual(uncounted_usage(counted, {"id": "msg_3"})["output_tokens"], 0)
+
+    def test_ttl_breakdown_arriving_on_a_later_line_is_not_lost(self):
+        # First line: the total alone. Later line: same total, now with its
+        # per-TTL breakdown. No new tokens, but they belong at the 1-hour rate.
+        counted = {}
+        bare = {"cache_creation_input_tokens": 1_000_000}
+        full = dict(bare, cache_creation={"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 1_000_000})
+        total = one_hour = 0
+        for usage in (bare, full, full):
+            new = uncounted_usage(counted, {"id": "msg_1", "usage": usage})
+            total += new["cache_creation_input_tokens"]
+            one_hour += new["cache_creation_1h_input_tokens"]
+        self.assertEqual((total, one_hour), (1_000_000, 1_000_000))
+        self.assertAlmostEqual(cache_write_cost(total, one_hour, MODEL_PRICING["claude-fable-5-2"]), 16.0)
 
     def test_default_auto_compact_window(self):
         # Current 1M models compact in a 400K window by default.

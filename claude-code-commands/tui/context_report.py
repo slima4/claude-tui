@@ -81,7 +81,9 @@ def draw_chart(
     if not points:
         return ""
 
-    scale = context_limit
+    # The current window, stretched to the largest snapshot: an earlier
+    # segment can have run in a larger window than the current one.
+    scale = max([context_limit] + points)
     lines: list = []
     for row in range(height, -1, -1):
         lines.append(draw_chart_row(row, height, scale, points, compact_indices))
@@ -120,7 +122,7 @@ def calc_current_state(r: dict, ctx_limit: int) -> dict[str, Any]:
     """Calculate current state data."""
     duration = format_duration(r["start_time"], r["end_time"])
     ratio = r["last_context"] / ctx_limit * 100
-    remaining = ctx_limit - r["last_context"]
+    remaining = max(0, ctx_limit - r["last_context"])
 
     return {
         "last_context": r["last_context"],
@@ -142,7 +144,7 @@ def format_current_state(data: dict[str, Any]) -> str:
   Metric              │ Value
   ────────────────────┼──────────────────────────
   Context used        │ {format_tokens(data["last_context"])} / {format_tokens(data["ctx_limit"])} ({data["ratio"]:.1f}%)
-  Remaining capacity  │ {format_tokens(data["remaining"])} ({100 - data["ratio"]:.1f}%)
+  Remaining capacity  │ {format_tokens(data["remaining"])} ({max(0.0, 100 - data["ratio"]):.1f}%)
   Turns in session    │ {data["turns"]}
   Compactions         │ {data["compact_count"]}
   Duration            │ {data["duration"]}

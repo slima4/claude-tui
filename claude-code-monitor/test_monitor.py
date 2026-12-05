@@ -551,6 +551,54 @@ class TestParseTranscript(unittest.TestCase):
         finally:
             os.unlink(path)
 
+    def test_snapshot_before_a_compaction_keeps_its_own_window(self):
+        """Until a response follows a compaction, the context shown is the old
+        segment's, and so is the window it is measured against."""
+        entries = [
+            self._make_user_turn(1),
+            self._with_model(self._make_assistant_usage(input_t=640_000, turn=1), "claude-fable-5-2"),
+            self._make_compaction(),
+        ]
+        path = self._write_jsonl(entries)
+        try:
+            r = parse_transcript(path)
+            self.assertEqual(r["last_context"], 640_000)
+            self.assertEqual(r["context_limit"], 1_000_000)
+        finally:
+            os.unlink(path)
+        # The next response starts an ordinary 400K segment.
+        entries += [self._make_user_turn(2),
+                    self._with_model(self._make_assistant_usage(input_t=50_000, turn=2), "claude-fable-5-2")]
+        path = self._write_jsonl(entries)
+        try:
+            r = parse_transcript(path)
+            self.assertEqual((r["last_context"], r["context_limit"]), (50_000, 400_000))
+            # On a chart stretched to the 1M segment, the 50K one keeps a row.
+            segs, n_comp = _build_segments(r, r["context_limit"])
+            def cells(segments):
+                chart = _render_vertical_chart(segments, n_comp, 100, 30, r["context_limit"])
+                return sum(strip_ansi(line).count(ch) for line in chart for ch in "█▒▓░")
+            self.assertGreater(cells(segs), cells(segs[:1]))
+            # ...drawn as its largest part, not always as useful tokens.
+            tiny = {"peak": 30_000, "system": 14_000, "summary": 16_000, "useful": 0, "headroom": 0, "active": True}
+            def count(segments, ch):
+                chart = _render_vertical_chart(segments, n_comp, 100, 30, r["context_limit"])
+                return sum(strip_ansi(line).count(ch) for line in chart)
+            self.assertEqual(count([segs[0], tiny], "█"), count([segs[0]], "█"))
+            self.assertGreater(count([segs[0], tiny], "▓"), count([segs[0]], "▓"))
+        finally:
+            os.unlink(path)
+        # Two compactions in a row (a manual one right after an automatic one):
+        # the snapshot still belongs to the last segment that had a response.
+        entries = entries[:3] + [self._make_compaction()]
+        path = self._write_jsonl(entries)
+        try:
+            r = parse_transcript(path)
+            self.assertEqual([e["limit"] for e in r["compact_events"]], [1_000_000, 400_000])
+            self.assertEqual((r["last_context"], r["context_limit"]), (640_000, 1_000_000))
+        finally:
+            os.unlink(path)
+
     def test_cache_writes_split_by_ttl(self):
         """1-hour cache writes are tracked apart, since they cost 2x input, not 1.25x."""
         hour = self._with_model(self._make_assistant_usage(cache_c=1_000_000, turn=1), "claude-fable-5-2")

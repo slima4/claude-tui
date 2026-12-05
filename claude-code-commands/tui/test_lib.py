@@ -301,6 +301,68 @@ class TestParseTranscript(unittest.TestCase):
         finally:
             os.unlink(path)
 
+    def test_later_line_reporting_more_updates_the_stored_response(self):
+        import json
+        def line(output):
+            return json.dumps({"type": "assistant", "timestamp": "2026-01-01T10:00:01Z", "message": {
+                "id": "msg_1", "model": "claude-sonnet-4-6", "content": [],
+                "usage": {"input_tokens": 100, "cache_read_input_tokens": 10_000, "output_tokens": output}}})
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False) as f:
+            f.write("\n".join([line(500), line(800), line(800)]) + "\n")
+            path = f.name
+        try:
+            result = parse_transcript(path)
+            self.assertEqual(result["tokens"]["output"], 800)
+            self.assertEqual(len(result["per_response"]), 1)
+            self.assertEqual(result["per_response"][0]["output"], 800)
+            self.assertEqual(result["context_history"], [10_900])
+        finally:
+            os.unlink(path)
+
+    def test_snapshot_before_a_compaction_keeps_its_own_window(self):
+        # Nothing after the compaction yet: last_context is the old segment's,
+        # and must not be measured against the next segment's window.
+        import json
+        response = json.dumps({"type": "assistant", "timestamp": "2026-01-01T10:00:01Z", "message": {
+            "id": "msg_1", "model": "claude-fable-5-2", "content": [],
+            "usage": {"input_tokens": 0, "cache_read_input_tokens": 640_000, "output_tokens": 0}}})
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False) as f:
+            f.write(response + "\n" + json.dumps({"type": "system", "subtype": "compact_boundary"}) + "\n")
+            path = f.name
+        try:
+            result = parse_transcript(path)
+            self.assertEqual(result["last_context"], 640_000)
+            self.assertEqual(result["context_limit"], 1_000_000)
+        finally:
+            os.unlink(path)
+        # Two compactions in a row: the snapshot still belongs to the last
+        # segment that had a response, not to the empty one between them.
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False) as f:
+            boundary = json.dumps({"type": "system", "subtype": "compact_boundary"})
+            f.write("\n".join([response, boundary, boundary]) + "\n")
+            path = f.name
+        try:
+            result = parse_transcript(path)
+            self.assertEqual([e["limit"] for e in result["compact_events"]], [1_000_000, 400_000])
+            self.assertEqual((result["last_context"], result["context_limit"]), (640_000, 1_000_000))
+        finally:
+            os.unlink(path)
+
+    def test_context_report_never_shows_negative_capacity(self):
+        import context_report
+        state = context_report.calc_current_state({
+            "last_context": 460_000, "start_time": None, "end_time": None, "turns": 3,
+            "compact_count": 0, "turns_since_compact": 3,
+        }, 400_000)
+        self.assertEqual(state["remaining"], 0)
+        text = context_report.format_current_state(state)
+        self.assertIn("(115.0%)", text)
+        self.assertIn("0 (0.0%)", text)
+        self.assertNotIn("-", text.split("Remaining capacity")[1].split("\n")[0])
+        # A snapshot above the current window stretches the chart instead of clipping.
+        chart = context_report.draw_chart([640_000, 800_000, None, 100_000], context_limit=400_000)
+        self.assertTrue(chart.split("\n")[0].lstrip().startswith("800.0k"))
+
     def test_response_split_over_lines_and_1h_cache_writes(self):
         # Claude Code writes one line per content block, each repeating the
         # response's usage; cache writes carry a per-TTL breakdown.

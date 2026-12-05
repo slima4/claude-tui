@@ -50,7 +50,6 @@ DIM = "\033[2m"
 
 from claude_tui_core.models import (
     MODEL_PRICING,
-    split_cache_creation,
     uncounted_usage,
     cache_write_cost,
 )
@@ -180,7 +179,7 @@ def quick_parse(transcript_path):
                     input_total += usage["input_tokens"]
                     cache_read_total += usage["cache_read_input_tokens"]
                     cache_creation_total += usage["cache_creation_input_tokens"]
-                    cache_creation_1h_total += split_cache_creation(usage)[1]
+                    cache_creation_1h_total += usage["cache_creation_1h_input_tokens"]
                     output_total += usage["output_tokens"]
 
     except (FileNotFoundError, PermissionError):

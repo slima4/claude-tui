@@ -149,8 +149,6 @@ def window_from_used_percentage(tokens, used_percentage, expected, context_limit
         return expected
     if not tokens or used_percentage <= 0:
         return expected
-    if used_percentage >= 100 and tokens >= expected:
-        return expected  # a full bar says the window is no larger, not how large
 
     def fits(window):
         return window > 0 and abs(tokens * 100 / window - used_percentage) < 1
@@ -158,6 +156,8 @@ def window_from_used_percentage(tokens, used_percentage, expected, context_limit
     for candidate in (expected, context_limit):
         if fits(candidate):
             return candidate
+    if used_percentage >= 100 and tokens >= expected:
+        return expected  # a full bar says the window is no larger, not how large
     if used_percentage < _MIN_PCT_FOR_ESTIMATE:
         return expected  # one point of rounding is too much of so small a figure
     estimate = int(round(tokens * 100 / used_percentage / 10_000)) * 10_000

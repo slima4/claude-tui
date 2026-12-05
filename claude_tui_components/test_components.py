@@ -66,8 +66,10 @@ class TestWidgets(unittest.TestCase):
         for pct in range(101):
             bar = build_progress_bar(pct / 100.0, 20, pct_label="W")
             self.assertIn(f"W {pct:>2}%", bar, pct)
-        # Still rounds down, so 99.9% full never reads as 100%.
-        self.assertIn(" 99%", build_progress_bar(0.999, 20))
+        # Still rounds down, so a bar that is not full never reads as 100%.
+        for almost in (0.999, 0.999999999, 1 - 1e-12):
+            self.assertIn(" 99%", build_progress_bar(almost, 20), almost)
+        self.assertIn("100%", build_progress_bar(1.0, 20))
 
     def test_build_sparkline_tail_mode(self):
         values = [1, 2, 3, None, 5, 6]

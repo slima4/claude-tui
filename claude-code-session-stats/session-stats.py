@@ -35,7 +35,6 @@ from pathlib import Path
 # Pricing per million tokens
 from claude_tui_core.models import (
     MODEL_PRICING,
-    split_cache_creation,
     uncounted_usage,
     cache_write_cost,
 )
@@ -123,6 +122,7 @@ def parse_session(transcript_path):
         "cost": {
             "input": 0.0,
             "cache_read": 0.0,
+            "cache_write": 0.0,
             "output": 0.0,
             "total": 0.0,
         },
@@ -209,7 +209,7 @@ def parse_session(transcript_path):
                 report["tokens"]["input_total"] += new["input_tokens"]
                 report["tokens"]["cache_read_total"] += new["cache_read_input_tokens"]
                 report["tokens"]["cache_creation_total"] += new["cache_creation_input_tokens"]
-                report["tokens"]["cache_creation_1h_total"] += split_cache_creation(new)[1]
+                report["tokens"]["cache_creation_1h_total"] += new["cache_creation_1h_input_tokens"]
                 report["tokens"]["output_total"] += new["output_tokens"]
 
                 context_size = input_t + cache_read_t + cache_create_t + output_t

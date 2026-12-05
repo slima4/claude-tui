@@ -250,6 +250,7 @@ def split_cache_creation(usage: dict) -> tuple[int, int]:
     return total - one_hour, one_hour
 
 
+USAGE_CACHE_1H = "cache_creation_1h_input_tokens"
 _USAGE_COUNTERS = (
     "input_tokens",
     "cache_read_input_tokens",
@@ -266,27 +267,25 @@ def uncounted_usage(counted: dict, message: dict) -> dict:
     whole response's usage. Summing every line bills that response twice.
 
     `counted` is the caller's running record, response ID -> usage already
-    added. The result has the shape of a `usage` dict and holds only what this
-    line adds: everything on a response's first line, nothing on a repeat, and
-    the difference if a later line reports more than an earlier one did.
+    added. The result holds only what this line adds: everything on a
+    response's first line, nothing on a repeat, and the difference if a later
+    line reports more than an earlier one did. It has the token fields of a
+    `usage` dict plus `cache_creation_1h_input_tokens`, the 1-hour share of the
+    cache writes. That share is counted on its own, so a line that only adds
+    the per-TTL breakdown still moves its tokens to the 1-hour rate; the
+    5-minute share is whatever the running totals leave over.
     Messages without an ID cannot be matched up and count in full.
     """
     usage = message.get("usage") or {}
     now = {name: usage.get(name) or 0 for name in _USAGE_COUNTERS}
-    now["1h"] = split_cache_creation(usage)[1]
+    now[USAGE_CACHE_1H] = split_cache_creation(usage)[1]
 
     message_id = message.get("id")
     before = counted.get(message_id, {}) if message_id else {}
     if message_id:
         counted[message_id] = {name: max(count, before.get(name, 0)) for name, count in now.items()}
 
-    new = {name: max(0, count - before.get(name, 0)) for name, count in now.items()}
-    one_hour = min(new.pop("1h"), new["cache_creation_input_tokens"])
-    new["cache_creation"] = {
-        "ephemeral_5m_input_tokens": new["cache_creation_input_tokens"] - one_hour,
-        "ephemeral_1h_input_tokens": one_hour,
-    }
-    return new
+    return {name: max(0, count - before.get(name, 0)) for name, count in now.items()}
 
 
 def cache_write_cost(tokens_total: int, tokens_1h: int, pricing: dict) -> float:

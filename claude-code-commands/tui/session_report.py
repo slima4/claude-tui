@@ -25,7 +25,7 @@ def main():
     turns_left = "n/a"
     if r["turns_since_compact"] >= 2 and r["last_context"] > 0:
         growth = r["last_context"] / max(r["turns_since_compact"], 1)
-        remaining = ctx_limit - r["last_context"]
+        remaining = max(0, ctx_limit - r["last_context"])
         if growth > 0:
             turns_left = str(int(remaining / growth))
 

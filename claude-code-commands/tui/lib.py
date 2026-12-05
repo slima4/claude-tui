@@ -423,6 +423,8 @@ def parse_transcript(path: str) -> dict[str, Any]:
     lines = read_transcript_lines(path)
     counted_usage: dict = {}  # response ID -> usage already added to the totals
     segment_peak = 0  # largest context seen since the last compaction
+    # response ID -> where its snapshot sits in per_response / context_history
+    snapshot_at: dict = {}
 
     for line in lines:
         obj = parse_json_line(line)
@@ -458,13 +460,34 @@ def parse_transcript(path: str) -> dict[str, Any]:
             # A response spans one transcript line per content block, each
             # repeating its usage. Totals and the per-response list take a
             # response once; a repeat only confirms the current context size.
-            repeat = bool(msg.get("id")) and msg["id"] in counted_usage
+            msg_id = msg.get("id")
+            repeat = bool(msg_id) and msg_id in counted_usage
             usage_data = calc_usage(usage)
             if usage_data:
-                data = merge_usage(data, calc_usage(uncounted_usage(counted_usage, msg)))
+                new = uncounted_usage(counted_usage, msg)
+                data = merge_usage(data, {
+                    "input": new["input_tokens"],
+                    "cache_read": new["cache_read_input_tokens"],
+                    "cache_creation": new["cache_creation_input_tokens"],
+                    "cache_creation_1h": new["cache_creation_1h_input_tokens"],
+                    "output": new["output_tokens"],
+                })
                 ctx_data = calc_response_context(usage_data, data["turns"], ts)
                 if not repeat:
                     data = merge_response_context(data, ctx_data)
+                    if msg_id and ctx_data is not None:
+                        snapshot_at[msg_id] = (
+                            len(data["per_response"]) - 1,
+                            len(data["context_history"]) - 1,
+                        )
+                elif ctx_data is not None and msg_id in snapshot_at:
+                    # A later line of the same response that reports more
+                    # replaces the snapshot stored for it.
+                    at_response, at_history = snapshot_at[msg_id]
+                    stored = data["per_response"][at_response]
+                    if ctx_data["ctx"] > stored["ctx"] or ctx_data["output"] > stored["output"]:
+                        data["per_response"][at_response] = ctx_data
+                        data["context_history"][at_history] = ctx_data["ctx"]
                 if ctx_data is not None:
                     data["last_context"] = ctx_data["ctx"]
                     segment_peak = max(segment_peak, ctx_data["ctx"])
@@ -490,10 +513,19 @@ def parse_transcript(path: str) -> dict[str, Any]:
     # does not change what the current one is measured against.
     model_limit = get_context_limit(data["model"])
     window = get_auto_compact_window(data["model"], model_limit)
+    snapshot_limit = None  # window of the last finished segment that had a response
     for evt in data["compact_events"]:
-        evt["limit"] = widen_for_overshoot(window, model_limit, evt.pop("segment_peak", 0))
+        peak = evt.pop("segment_peak", 0)
+        evt["limit"] = widen_for_overshoot(window, model_limit, peak)
+        if peak > 0:
+            snapshot_limit = evt["limit"]
     data["model_context_limit"] = model_limit
-    data["context_limit"] = widen_for_overshoot(window, model_limit, segment_peak)
+    if segment_peak == 0 and snapshot_limit is not None:
+        # Nothing has arrived since the last compaction, so last_context is
+        # still the snapshot from before it: keep that segment's window.
+        data["context_limit"] = snapshot_limit
+    else:
+        data["context_limit"] = widen_for_overshoot(window, model_limit, segment_peak)
     data.pop("subagents", None)
     data.pop("current_turn", None)
 

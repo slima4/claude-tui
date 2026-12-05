@@ -14,7 +14,6 @@ from claude_tui_core.models import (
     DEFAULT_CONTEXT_LIMIT, 
     COMPACT_BUFFER, 
     get_context_limit,
-    split_cache_creation,
     uncounted_usage,
     cache_write_cost,
 )
@@ -143,6 +142,7 @@ def parse_transcript(path):
     model_limit = DEFAULT_CONTEXT_LIMIT
     window = DEFAULT_CONTEXT_LIMIT
     segment_peak = 0  # largest context seen since the last compaction
+    snapshot_limit = None  # window of the last finished segment that had a response
     counted_usage = {}  # response ID -> usage already added to the totals
     subagents = set()
     agent_labels = {}  # tool_use_id -> description
@@ -373,7 +373,7 @@ def parse_transcript(path):
                 r["tokens"]["input"] += new["input_tokens"]
                 r["tokens"]["cache_read"] += new["cache_read_input_tokens"]
                 r["tokens"]["cache_creation"] += new["cache_creation_input_tokens"]
-                r["tokens"]["cache_creation_1h"] += split_cache_creation(new)[1]
+                r["tokens"]["cache_creation_1h"] += new["cache_creation_1h_input_tokens"]
                 r["tokens"]["output"] += new["output_tokens"]
                 ctx = inp_t + cache_r + cache_c + out_t
                 last_context = ctx
@@ -409,6 +409,8 @@ def parse_transcript(path):
             # Budget of the segment that just ended: its window, or the model's
             # full window when the segment clearly ran past that.
             segment_limit = widen_for_overshoot(window, model_limit, segment_peak)
+            if segment_peak > 0:
+                snapshot_limit = segment_limit
             segment_peak = 0
             r["total_context_built"] += segment_limit
             r["context_history"].append(None)
@@ -435,7 +437,12 @@ def parse_transcript(path):
         r["event_log"] = r["event_log"][-max_log:]
     else:
         r["event_log"] = r["event_log"][-8:]  # invalid config, fallback
-    r["context_limit"] = widen_for_overshoot(window, model_limit, segment_peak)
+    if segment_peak == 0 and snapshot_limit is not None:
+        # Nothing has arrived since the last compaction, so the context shown
+        # is still the snapshot from before it: keep that segment's window.
+        r["context_limit"] = snapshot_limit
+    else:
+        r["context_limit"] = widen_for_overshoot(window, model_limit, segment_peak)
     r["model_context_limit"] = model_limit
     return r
 
