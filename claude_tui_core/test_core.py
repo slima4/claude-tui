@@ -358,6 +358,24 @@ class TestNetwork(unittest.TestCase):
         self.assertIn("S", res)
         self.assertIn("50%", res)
 
+    def test_cached_scoped_limits_only_while_fresh(self):
+        from claude_tui_core import network
+        limits = [{"kind": "weekly_scoped", "percent": 92,
+                   "scope": {"model": {"id": "claude-fable-5-2", "display_name": "Fable"}}}]
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "usage-cache.json")
+            with patch.object(network, "USAGE_CACHE_PATH", path):
+                self.assertIsNone(network.cached_scoped_limits())  # no cache yet
+                with open(path, "w") as f:
+                    json.dump({"fetched_at": time.time(), "limits": limits}, f)
+                self.assertEqual(network.cached_scoped_limits(), limits)
+                with open(path, "w") as f:
+                    json.dump({"fetched_at": time.time() - 3600, "limits": limits}, f)
+                self.assertIsNone(network.cached_scoped_limits())  # stale
+                with open(path, "w") as f:
+                    json.dump({"fetched_at": time.time(), "limits": []}, f)
+                self.assertIsNone(network.cached_scoped_limits())
+
     def test_format_usage_null_window(self):
         # /api/oauth/usage returns `five_hour: null` on weekly-only plans;
         # the key is present, so a `.get(key, {})` default does not apply.

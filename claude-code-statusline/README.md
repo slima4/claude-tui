@@ -203,7 +203,7 @@ The bar itself runs a smooth green → pink gradient. The percentage is colored 
 ## Limitations
 
 - An auto-compact window set only for one launch, or in project or managed settings, is not read directly; the statusline infers it from Claude Code's own percentage
-- Model-scoped limits (such as a separate weekly limit for one model) are not in the stdin JSON, so they are not shown here; `claudetui monitor` shows them
+- Model-scoped limits (such as a separate weekly limit for one model) are not in the stdin JSON. The statusline shows them next to the weekly bar from the usage cache `claudetui monitor` keeps, while that cache is under 30 minutes old
 - After auto-compaction, the numbers may not reset immediately until the next API response
 - Cost is Claude Code's own estimate — actual billing may differ slightly
 

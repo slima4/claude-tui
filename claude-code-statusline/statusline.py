@@ -6,6 +6,7 @@ import os
 import sys
 
 from statusline_core.api_clients import (
+    cached_scoped_limits,
     fetch_api_status,
     format_api_status,
 )
@@ -77,6 +78,12 @@ def main():
         branch_part = format_git_branch(branch, get_git_diff_stat())
 
     usage = basic["usage"]
+    if usage is not None:
+        # Model-scoped limits (e.g. a model's own weekly limit) are not in
+        # stdin; show them from the monitor's usage cache while it is fresh.
+        limits = cached_scoped_limits()
+        if limits:
+            usage = {**usage, "limits": limits}
 
     ds = DisplayState(
         model=basic["model"],

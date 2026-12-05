@@ -29,6 +29,7 @@ from .context_window import (
 )
 from .settings import load_settings, get_setting, reset_settings_cache
 from .network import (
+    cached_scoped_limits,
     fetch_api_status,
     fetch_usage,
 )
@@ -65,4 +66,5 @@ __all__ = [
     "format_usage_session",
     "format_usage_weekly",
     "format_usage_scoped",
+    "cached_scoped_limits",
 ]

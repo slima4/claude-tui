@@ -79,7 +79,7 @@ CUSTOM_HELP = f"""\
           sparkline, cost, duration, compact_count, efficiency, session_id
   {DIM}Line 2:{RESET} usage, cwd, git_branch, turns, files, errors, cache,
           thinking, cost_per_turn, agents, api_status
-  {DIM}Line 3:{RESET} usage_weekly, tool_trace, file_edits
+  {DIM}Line 3:{RESET} usage_weekly, usage_scoped, tool_trace, file_edits
 
 {BOLD}Presets:{RESET}
   {CYAN}all{RESET}        Show all components
@@ -211,6 +211,13 @@ COMPONENTS = [
         1,
     ),
     (
+        "usage_scoped",
+        "line3",
+        "Plan % (one model)",
+        lambda: build_progress_bar(0.84, 20),
+        1,
+    ),
+    (
         "tool_trace",
         "line3",
         "Tool trace",
@@ -247,7 +254,7 @@ PRESETS = {
             "api_status": False,
             "usage": False,
         },
-        "line3": {"file_edits": False, "usage_weekly": False},
+        "line3": {"file_edits": False, "usage_weekly": False, "usage_scoped": False},
     },
     "focused": {
         "line1": {

@@ -1,6 +1,6 @@
 """Line composition — builds statusline line parts from DisplayState."""
 
-from .api_clients import format_usage_session, format_usage_weekly
+from .api_clients import format_usage_scoped, format_usage_session, format_usage_weekly
 from .constants import BOLD, CYAN, GRAY, GREEN, MAGENTA, ORANGE, RED, RESET, WHITE, YELLOW
 from .formatters import chip, format_file_edits, format_tool_trail, threshold_color, turns_left_from_prediction, wrap_line_parts
 from .settings import is_visible
@@ -115,10 +115,16 @@ def build_line2_parts(ds):
 def build_line3_parts(ds):
     """Build line 3 parts from DisplayState."""
     lines = []
+    bars = []
     if is_visible("line3", "usage_weekly"):
         weekly_str = format_usage_weekly(ds.usage, length=ds.bar_length)
         if weekly_str:
-            lines.append(weekly_str)
+            bars.append(weekly_str)
+    if is_visible("line3", "usage_scoped"):
+        bars.extend(format_usage_scoped(ds.usage, length=ds.bar_length))
+    if bars:
+        # The weekly bar and the model-scoped ones share a line.
+        lines.append(f" {GRAY}⋮{RESET} ".join(bars))
     wrapped = wrap_line_parts(
         format_tool_trail(ds.metrics.get("recent_tools")),
         format_file_edits(ds.metrics.get("current_turn_file_edits")),
@@ -145,5 +151,7 @@ def build_compact_line(ds):
             parts.append(session)
         if weekly:
             parts.append(weekly)
+        if is_visible("line3", "usage_scoped"):
+            parts.extend(format_usage_scoped(ds.usage, length=ds.bar_length))
     sep = f" {GRAY}⋮{RESET} "
     return sep.join(parts) if parts else ""
