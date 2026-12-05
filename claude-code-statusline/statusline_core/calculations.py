@@ -1,10 +1,9 @@
 """Metric calculations and display formatting derived from transcript data."""
 
-import os
 from typing import TypedDict
 
 from .constants import (
-    COMPACT_BUFFER,
+    compaction_ceiling,
     GRAY,
     GREEN,
     ORANGE,
@@ -50,7 +49,7 @@ def calculate_context_metrics(
         ratio = used_percentage / 100
     else:
         ratio = 0
-    compact_ratio = (context_limit - COMPACT_BUFFER) / context_limit if context_limit > 0 else 0.83
+    compact_ratio = compaction_ceiling(context_limit) / context_limit if context_limit > 0 else 0.83
     return {"ratio": ratio, "compact_ratio": compact_ratio}
 
 
@@ -96,11 +95,7 @@ def format_context_trend(metrics: dict) -> str:
 
 
 def _get_compact_ceiling(context_limit: int) -> float:
-    compact_ceiling = context_limit - COMPACT_BUFFER
-    env_pct = os.environ.get("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "")
-    if env_pct.isdigit() and 1 <= int(env_pct) <= 100:
-        compact_ceiling = min(compact_ceiling, context_limit * int(env_pct) / 100)
-    return compact_ceiling
+    return compaction_ceiling(context_limit)
 
 
 def _estimate_context_growth_per_turn(turn_contexts: list[int], ctx_used: int, turns_since: int, baseline: int) -> float:

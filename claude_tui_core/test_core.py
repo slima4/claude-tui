@@ -16,6 +16,7 @@ from unittest.mock import patch, MagicMock
 _ISOLATED_CONFIG = tempfile.TemporaryDirectory(prefix="claudetui-test-")
 os.environ["CLAUDE_CONFIG_DIR"] = _ISOLATED_CONFIG.name
 os.environ.pop("CLAUDE_CODE_AUTO_COMPACT_WINDOW", None)
+os.environ.pop("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", None)
 
 from claude_tui_core.models import (
     get_context_limit, 
@@ -230,6 +231,33 @@ class TestContextWindow(unittest.TestCase):
         self.assertEqual(widen(400_000, 1_000_000, 430_000), 400_000)
         self.assertEqual(widen(400_000, 1_000_000, 613_000), 1_000_000)
         self.assertEqual(widen(200_000, 200_000, 999_000), 200_000)
+
+    def test_compaction_ceiling(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", None)
+            self.assertEqual(context_window.compaction_ceiling(400_000), 367_000)
+        # A lower percentage override moves the compaction point earlier ...
+        with patch.dict(os.environ, {"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50"}):
+            self.assertEqual(context_window.compaction_ceiling(400_000), 200_000)
+        # ... but never later than the buffer allows, and junk is ignored.
+        for value in ("99", "0", "abc", "150"):
+            with patch.dict(os.environ, {"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": value}):
+                self.assertEqual(context_window.compaction_ceiling(400_000), 367_000)
+        # Digits int() cannot read are ignored, not a crash.
+        for value in ("²", "５０", " 50 "):
+            with patch.dict(os.environ, {"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": value}):
+                expected = 200_000 if value == " 50 " else 367_000
+                self.assertEqual(context_window.compaction_ceiling(400_000), expected)
+        # Set in the settings env block, which a separate terminal does not inherit.
+        with tempfile.TemporaryDirectory() as td:
+            with open(os.path.join(td, "settings.json"), "w") as f:
+                json.dump({"env": {"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50"}}, f)
+            with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": td}):
+                os.environ.pop("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", None)
+                self.assertEqual(context_window.compaction_ceiling(400_000), 200_000)
+                # The process environment wins over the settings file.
+                os.environ["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] = "75"
+                self.assertEqual(context_window.compaction_ceiling(400_000), 300_000)
 
     def test_settings_file_is_read_from_config_dir(self):
         with tempfile.TemporaryDirectory() as td:

@@ -7,39 +7,42 @@ To run in compact mode, select it with `claudetui mode compact`.
 A lightweight Python script that adds a real-time context window usage indicator to [Claude Code](https://docs.anthropic.com/en/docs/claude-code)'s status line.
 
 ```
- 0110100 Opus 4.6 │ ████████████████████ 42% 112k/1.0M │ ~24 turns left │ ▁▂▃▅▆▇↓▁▃▅ │ $2.34 │ 12m │ 0x compact │ #a1b2c3d4
- 1001011 ████████████████████ 15%  ↻ 2h   │ main +42 -17 │ 18 turns │ 5 files │ 0 err │ 82% cache │ 4x think │ ~$0.13/turn
- 0110010 ████████████████████ 73%w  ↻ 3h   │ read statusline.py → edit statusline.py → bash python3 → edit README.md │ statusline.py×3 README.md×1
+ 0100101 ▏▮▮▮▮▮▮▮▮▮▮▏▯▯▯▯▯▯▯▯▯▯▯┆▯▕ C 42% ⚡169.6k/400.0k ⋮ ETA 27 turns ⋮ Fable 5.2 ⋮ ▆▆▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇███ ⋮ $4.87 ⋮ ⏱ 36m ⋮ CMP 0x ⋮ 100% eff ⋮ #a1b2c3d4
+ 1110111 ▏▮▮▮▌▯▯▯▯▯▯▯▯▯▯▯▯▯▯▯▯▯▯▯▯▕ S 15% ⏱ 2h09m ⋮ main ⋮ TRN 18 ⋮ FIL 5 ⋮ ERR 0 ⋮ CAC 99% ⋮ THK 18 ⋮ ~$0.27/turn
+ 0011100 ▏▮▮▮▮▮▮▮▮▮▮▮▍▯▯▯▯▯▯▯▯▯▯▯▯▕ W 48% ⏱ 51h11m
+         read app2.py → edit app2.py ⋮app2.py×1
 ```
 
 Three-line layout:
 
-- **Line 1** — context bar (progress + tokens), model, sparkline, cost, duration, compactions, session ID
-- **Line 2** — session usage bar (5-hour limit), then project telemetry: git branch, turns, files, errors, cache, thinking, cost/turn
+- **Line 1** — context bar (progress + tokens), compaction prediction, model, sparkline, cost, duration, compactions, session ID
+- **Line 2** — 5-hour usage bar, then project telemetry: git branch, turns, files, errors, cache, thinking, cost/turn
 - **Line 3** — weekly usage bar, then tool trace + file edits
 
 Two modes available — **full** (3-line, default) and **compact** (1-line):
 
 ```
- Opus 4.6 │ ████████░░░░░░░░░░░ 73% 145.4k/200.0k │ $215.63 │ 13h 01m │ 218 turns │ 5xcompact
+ Fable 5.2 ⋮ ▏▮▮▮▮▮▮▮▮▮▮▏▯▯▯▯▯▯▯▯▯▯▯┆▯▕ C 42% ⚡169.6k/400.0k ⋮ ▏▮▮▮▌▯▯▯▯▯▯▯▯▯▯▯▯▯▯▯▯▯▯▯▯▕ S 15% ⏱ 2h09m ⋮ ▏▮▮▮▮▮▮▮▮▮▮▮▍▯▯▯▯▯▯▯▯▯▯▯▯▕ W 48% ⏱ 51h11m
 ```
+
+A plan without a 5-hour limit sends no 5-hour window, and its bar is left out.
 
 Switch anytime: `claudetui mode compact` / `claudetui mode full` (restart Claude Code after).
 
 Full mode — three-line layout with Matrix binary rain animation on the left:
 
 - **Matrix rain** — animated 3×7 binary rain with true RGB Matrix colors (`#003B00` dark trail, `#03A062` classic green, `#00FF41` bright phosphor). Each character keeps its color as it falls down. Advances one frame per tool call.
-- **Line 1** — context bar (progress + percentage + tokens), model, sparkline, cost, duration, compactions, compaction prediction, session ID
-- **Line 2** — session usage bar (5-hour limit, progress + percentage + reset time), then project telemetry: git branch, turns, files, errors, cache ratio, thinking count, cost/turn, agents
-- **Line 3** — weekly usage bar (progress + percentage + "w" + reset time), then tool trace + file edits
+- **Line 1** — context bar (progress + percentage + tokens), compaction prediction, model, sparkline, cost, duration, compactions, session ID
+- **Line 2** — 5-hour usage bar (progress + percentage + reset time), then project telemetry: git branch, turns, files, errors, cache ratio, thinking count, cost/turn, agents
+- **Line 3** — weekly usage bar (progress + percentage + reset time), then tool trace + file edits
 
 ## Features
 
-- **Context usage** — progress bar with color coding (green → yellow → orange → red)
-- **Session usage** — 5-hour session limit progress bar with percentage and reset time
-- **Weekly usage** — weekly plan limit progress bar with percentage, "w" suffix, and reset time
+- **Context usage** — progress bar measured against the auto-compact window, with a `┆` tick where the session compacts
+- **Session usage** — 5-hour limit progress bar with percentage and reset time (Pro/Max plans that have one)
+- **Weekly usage** — weekly plan limit progress bar with percentage and reset time
 - **Per-turn token sparkline** — shows output tokens per turn (scaled to peak); recent turns at full resolution, compactions marked with `↓`
-- **Session cost** — estimated USD cost based on model pricing (input, cache read, output tokens)
+- **Session cost** — Claude Code's own cost estimate for the session
 - **Cost per turn** — average cost per conversation turn
 - **Session duration** — how long since the first message
 - **Compact count** — how many times auto-compaction has fired
@@ -57,7 +60,7 @@ Full mode — three-line layout with Matrix binary rain animation on the left:
 
 ## Why?
 
-Claude Code has a 200k token context window but provides no visibility into how much of it you've used — until it's too late and auto-compaction kicks in. This status line helps you:
+Claude Code measures a conversation against its auto-compact window: 400K tokens by default on models with a 1M context window, or whatever you set. It compacts about 33K before the window fills (near 367K by default), or earlier if `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` says so, and until then gives little sign of how close you are. This status line helps you:
 
 - Decide when to `/compact` or start a new session
 - Track how much a session is costing you
@@ -107,22 +110,10 @@ Download `statusline.py` anywhere you like and point the config at it:
 
 Claude Code passes session metadata as JSON via stdin to status line commands. The script:
 
-1. Reads session JSON (model, workspace, transcript path, session ID)
-2. Parses the transcript file in two passes:
-   - **Reverse pass**: finds the most recent `usage` block for current context size
-   - **Forward pass**: accumulates total tokens for cost, counts compactions, and collects touched file paths
-3. Calculates cost using per-model pricing (Opus, Sonnet, Haiku)
-4. Renders a three-line status bar with live activity trace
-
-## Supported models
-
-| Model | Input | Cache Read | Output |
-| ----- | ----- | ---------- | ------ |
-| Claude Opus 4.6 | $15/M | $1.50/M | $75/M |
-| Claude Sonnet 4.6 | $3/M | $0.30/M | $15/M |
-| Claude Haiku 4.5 | $0.80/M | $0.08/M | $4/M |
-
-Unknown models fall back to Sonnet pricing.
+1. Reads the session JSON: model, context size, cost, duration, plan usage (`rate_limits`), transcript path, session ID
+2. Resolves the auto-compact window the context is measured against: your `CLAUDE_CODE_AUTO_COMPACT_WINDOW` or `autoCompactWindow` setting, else Claude Code's default for the model, cross-checked against Claude Code's own percentage
+3. Parses the transcript only for what stdin does not carry: compactions, turns, tool calls, errors, cache ratio, thinking, and context growth
+4. Renders the status bar with a live activity trace
 
 ## Customize
 
@@ -200,19 +191,21 @@ When enabled, internal warnings are written to **stderr** with a `[statusline]` 
 
 ## Context bar color thresholds
 
-| Usage | Color  | Meaning                        |
-| ----- | ------ | ------------------------------ |
-| < 50% | Green  | Plenty of room                 |
-| < 70% | Yellow | Getting busy, plan accordingly |
-| < 80% | Orange | Consider compacting soon       |
-| ≥ 80% | Red    | Compaction approaching (~83.5% default threshold) |
+The bar itself runs a smooth green → pink gradient. The percentage is colored by how far the session is toward the point where it compacts (the window less a 33K buffer, about 92% of a 400K window):
+
+| Share of the way to compaction | Color  | Meaning                        |
+| ------------------------------ | ------ | ------------------------------ |
+| < 60%                          | Green  | Plenty of room                 |
+| < 85%                          | Yellow | Getting busy, plan accordingly |
+| < 95%                          | Orange | Consider compacting soon       |
+| ≥ 95%                          | Red    | Compaction is imminent         |
 
 ## Limitations
 
-- Token count is based on the last API response's usage data — it does not include system prompts, tool definitions, or CLAUDE.md overhead
+- An auto-compact window set only for one launch, or in project or managed settings, is not read directly; the statusline infers it from Claude Code's own percentage
+- Model-scoped limits (such as a separate weekly limit for one model) are not in the stdin JSON, so they are not shown here; `claudetui monitor` shows them
 - After auto-compaction, the numbers may not reset immediately until the next API response
-- Sub-agent token usage may not be fully captured
-- Cost is estimated from transcript data — actual billing may differ slightly
+- Cost is Claude Code's own estimate — actual billing may differ slightly
 
 ## Credits
 

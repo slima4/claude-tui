@@ -4,8 +4,9 @@
 import sys
 import os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from lib import (parse_transcript, get_pricing, calc_cost, format_duration,
-                 format_tokens, get_transcript_path)
+from lib import (parse_transcript, get_pricing, calc_cost, current_segment,
+                 format_duration, format_tokens, get_transcript_path,
+                 tokens_until_compaction)
 
 
 def main():
@@ -21,12 +22,15 @@ def main():
     duration = format_duration(r["start_time"], r["end_time"])
     ratio = r["last_context"] / ctx_limit * 100
 
-    # Compaction prediction
+    # Compaction prediction: growth per turn since the segment began, so the
+    # system prompt and compaction summary it started from do not count.
     turns_left = "n/a"
-    if r["turns_since_compact"] >= 2 and r["last_context"] > 0:
-        growth = r["last_context"] / max(r["turns_since_compact"], 1)
-        remaining = max(0, ctx_limit - r["last_context"])
+    segment = current_segment(r)
+    if len(segment) >= 2 and r["last_context"] > 0:
+        turns_spanned = segment[-1]["turn"] - segment[0]["turn"]
+        growth = (segment[-1]["ctx"] - segment[0]["ctx"]) / turns_spanned if turns_spanned > 0 else 0
         if growth > 0:
+            remaining = tokens_until_compaction(r["last_context"], ctx_limit)
             turns_left = str(int(remaining / growth))
 
     W = 40  # value column width
@@ -57,14 +61,15 @@ def main():
     for resp in r["per_response"][-10:]:
         print(f"  {resp['turn']:>4} │ {format_tokens(resp['ctx']):>9} │ {resp['output']:>9,}")
 
-    # Growth analysis
-    history = [v for v in r["context_history"] if v is not None]
+    # Growth analysis, over the current segment: a compaction is not growth
+    history = [resp["ctx"] for resp in segment]
     if len(history) >= 2:
         last5 = history[-5:] if len(history) >= 5 else history
         growth_last5 = (last5[-1] - last5[0]) / max(len(last5) - 1, 1)
         overall_growth = (history[-1] - history[0]) / max(len(history) - 1, 1)
         print(f"\n  Growth rate (last 5): {format_tokens(int(growth_last5))}/response")
-        print(f"  Growth rate (overall): {format_tokens(int(overall_growth))}/response")
+        span = "since compaction" if r["compact_count"] else "overall"
+        print(f"  Growth rate ({span}): {format_tokens(int(overall_growth))}/response")
 
     # Top consumers
     top = sorted(r["per_response"], key=lambda x: -x["output"])[:5]
@@ -87,6 +92,7 @@ def main():
   ───────────────┼─────────────────┼──────────
   Input          │ {r['tokens']['input']:>15,} │ ${cost['input']:.2f}
   Cache Read     │ {r['tokens']['cache_read']:>15,} │ ${cost['cache_read']:.2f}
+  Cache Write    │ {r['tokens']['cache_creation']:>15,} │ ${cost['cache_write']:.2f}
   Output         │ {r['tokens']['output']:>15,} │ ${cost['output']:.2f}
   ───────────────┼─────────────────┼──────────
   Total          │                 │ ${cost['total']:.2f}
@@ -97,8 +103,7 @@ def main():
     # Cost trend
     per_resp_costs = []
     for resp in r["per_response"]:
-        rc = resp["output"] * pricing["output"] / 1_000_000
-        per_resp_costs.append(rc)
+        per_resp_costs.append(calc_cost(resp, pricing)["total"])
     if len(per_resp_costs) >= 10:
         first5 = sum(per_resp_costs[:5]) / 5
         last5 = sum(per_resp_costs[-5:]) / 5

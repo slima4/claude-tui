@@ -16,6 +16,7 @@ import unittest
 _ISOLATED_CONFIG = tempfile.TemporaryDirectory(prefix="claudetui-test-")
 os.environ["CLAUDE_CONFIG_DIR"] = _ISOLATED_CONFIG.name
 os.environ.pop("CLAUDE_CODE_AUTO_COMPACT_WINDOW", None)
+os.environ.pop("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", None)
 
 # Import from lib and chart modules directly
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -461,6 +462,53 @@ class TestParseTranscript(unittest.TestCase):
     def _with_model(self, entry, model):
         entry["message"]["model"] = model
         return entry
+
+    def test_response_split_over_lines_is_counted_once(self):
+        """Each content block is its own line; responses and thinking count once."""
+        def line(msg_id, kind):
+            return {"type": "assistant", "message": {
+                "id": msg_id, "model": "claude-fable-5-2", "content": [{"type": kind}],
+                "usage": {"input_tokens": 1, "cache_read_input_tokens": 1000, "output_tokens": 10}}}
+        entries = [
+            self._make_user_turn(1),
+            line("msg_1", "thinking"), line("msg_1", "text"),
+            line("msg_2", "thinking"), line("msg_2", "thinking"), line("msg_2", "text"),
+            line("msg_3", "text"),
+        ]
+        path = self._write_jsonl(entries)
+        try:
+            r = parse_transcript(path)
+            self.assertEqual(r["responses"], 3)
+            self.assertEqual(r["thinking_count"], 2)
+            # One sparkline bar and one row per response, not per line.
+            self.assertEqual(r["context_history"], [10, 10, 10])
+            self.assertEqual(len(r["per_response"]), 3)
+        finally:
+            os.unlink(path)
+
+    def test_null_usage_fields_are_zero(self):
+        entry = self._make_assistant_usage(input_t=5000, turn=1)
+        entry["message"]["usage"]["cache_read_input_tokens"] = None
+        path = self._write_jsonl([self._make_user_turn(1), entry])
+        try:
+            r = parse_transcript(path)
+            self.assertEqual(r["last_context"], 5000)
+        finally:
+            os.unlink(path)
+
+    def test_synthetic_zero_usage_keeps_the_context_size(self):
+        entries = [
+            self._make_user_turn(1),
+            self._make_assistant_usage(cache_r=200_000, output_t=500, turn=1),
+            self._with_model(self._make_assistant_usage(turn=1), "<synthetic>"),
+        ]
+        path = self._write_jsonl(entries)
+        try:
+            r = parse_transcript(path)
+            self.assertEqual(r["last_context"], 200_500)
+            self.assertEqual(len(r["per_response"]), 1)
+        finally:
+            os.unlink(path)
 
     def test_window_is_the_auto_compact_window(self):
         """A 1M model fills a 400K window by default; that is what the bar measures."""

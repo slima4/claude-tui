@@ -12,10 +12,11 @@ import json
 import os
 import re
 
-from .models import get_context_limit, get_default_auto_compact_window
+from .models import COMPACT_BUFFER, get_context_limit, get_default_auto_compact_window
 
 MIN_AUTO_COMPACT_WINDOW = 100_000
 AUTO_COMPACT_WINDOW_ENV = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
+AUTO_COMPACT_PCT_ENV = "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"
 
 # A session can run past its auto-compact window: one large turn overshoots it
 # just before compaction, and some sessions (resumed past the window, started by
@@ -75,6 +76,18 @@ def _settings_model_name(model_id):
     return re.sub(r"-\d{8}$", "", name)
 
 
+def claude_env_setting(name):
+    """A Claude Code environment setting: the process environment first, then
+    the `env` block of the user settings, which Claude Code applies too (a tool
+    in another terminal does not inherit it)."""
+    value = os.environ.get(name)
+    if value is None:
+        env = _load_claude_settings().get("env")
+        if isinstance(env, dict):
+            value = env.get(name)
+    return value
+
+
 def configured_auto_compact_window(model_id):
     """The auto-compact window the user set, or None when the session is on the default.
 
@@ -84,10 +97,7 @@ def configured_auto_compact_window(model_id):
     for one launch or in project and managed settings is not visible here.
     """
     settings = _load_claude_settings()
-    env_value = os.environ.get(AUTO_COMPACT_WINDOW_ENV)
-    if env_value is None and isinstance(settings.get("env"), dict):
-        env_value = settings["env"].get(AUTO_COMPACT_WINDOW_ENV)
-    from_env = parse_token_count(env_value)
+    from_env = parse_token_count(claude_env_setting(AUTO_COMPACT_WINDOW_ENV))
     if from_env is not None:
         # Claude Code raises a too-small value to its minimum instead of ignoring it.
         return max(from_env, MIN_AUTO_COMPACT_WINDOW)
@@ -126,6 +136,31 @@ def get_auto_compact_window(model_id, context_limit=None):
     if window is None:
         window = get_default_auto_compact_window(model_id or "", context_limit)
     return min(window, context_limit) if context_limit > 0 else window
+
+
+def compaction_ceiling(window):
+    """Context size at which a session in `window` compacts.
+
+    The window less COMPACT_BUFFER, or earlier when
+    CLAUDE_AUTOCOMPACT_PCT_OVERRIDE (environment, else the `env` block of the
+    user settings) sets a lower percentage.
+    """
+    ceiling = window - COMPACT_BUFFER
+    pct = auto_compact_pct()
+    if pct is not None:
+        ceiling = min(ceiling, window * pct / 100)
+    return ceiling
+
+
+def auto_compact_pct():
+    """CLAUDE_AUTOCOMPACT_PCT_OVERRIDE as a whole percentage 1-100, or None."""
+    value = claude_env_setting(AUTO_COMPACT_PCT_ENV)
+    text = str(value).strip() if value is not None else ""
+    # isdigit() alone accepts superscripts and other digits int() rejects.
+    if not (text.isascii() and text.isdigit()):
+        return None
+    pct = int(text)
+    return pct if 1 <= pct <= 100 else None
 
 
 def widen_for_overshoot(window, context_limit, peak_tokens):

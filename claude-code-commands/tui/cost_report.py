@@ -12,6 +12,7 @@ from lib import (
     parse_transcript,
     get_pricing,
     calc_cost,
+    cache_write_rate,
     format_duration,
     format_tokens,
     get_transcript_path,
@@ -29,6 +30,7 @@ def calc_cost_summary(
         "tokens": r["tokens"],
         "cost": cost,
         "pricing": pricing,
+        "cache_write_rate": cache_write_rate(r["tokens"], cost, pricing),
     }
 
 
@@ -48,6 +50,7 @@ def format_cost_summary(data: dict[str, Any]) -> str:
   ───────────────┼─────────────────┼────────────┼──────
   Input          │ {r["tokens"]["input"]:>15,} │ ${cost["input"]:>9.2f} │ ${pricing["input"]:.2f}
   Cache Read     │ {r["tokens"]["cache_read"]:>15,} │ ${cost["cache_read"]:>9.2f} │ ${pricing["cache_read"]:.2f}
+  Cache Write    │ {r["tokens"]["cache_creation"]:>15,} │ ${cost["cache_write"]:>9.2f} │ ${r["cache_write_rate"]:.2f}
   Output         │ {r["tokens"]["output"]:>15,} │ ${cost["output"]:>9.2f} │ ${pricing["output"]:.2f}
   ───────────────┼─────────────────┼────────────┼──────
   Total          │                 │ ${cost["total"]:>9.2f} │"""
@@ -84,11 +87,7 @@ def calc_per_turn_costs(r: dict, pricing: dict) -> list[dict[str, Any]]:
     """Calculate per-turn costs."""
     per_turn: list = []
     for resp in r["per_response"]:
-        rc = (
-            resp["input"] * pricing["input"] / 1_000_000
-            + resp["cache_read"] * pricing["cache_read"] / 1_000_000
-            + resp["output"] * pricing["output"] / 1_000_000
-        )
+        rc = calc_cost(resp, pricing)["total"]
         per_turn.append({"turn": resp["turn"], "cost": rc, "output": resp["output"]})
     return per_turn
 
@@ -103,8 +102,14 @@ def calc_per_turn_summary(
         return None
 
     avg = cost["total"] / turns if turns > 0 else 0
-    most_expensive = max(per_turn, key=lambda x: x["cost"])
-    cheapest = min(per_turn, key=lambda x: x["cost"])
+    # per_turn holds one row per response; a turn is every response in it.
+    by_turn: dict = {}
+    for row in per_turn:
+        turn = by_turn.setdefault(row["turn"], {"turn": row["turn"], "cost": 0.0, "output": 0})
+        turn["cost"] += row["cost"]
+        turn["output"] += row["output"]
+    most_expensive = max(by_turn.values(), key=lambda x: x["cost"])
+    cheapest = min(by_turn.values(), key=lambda x: x["cost"])
 
     return {
         "avg": avg,
