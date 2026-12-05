@@ -146,8 +146,8 @@ def calc_current_state(r: dict, ctx_limit: int) -> dict[str, Any]:
         "ctx_limit": ctx_limit,
         "ratio": ratio,
         "remaining": remaining,
-        "until_compact": tokens_until_compaction(r["last_context"], ctx_limit),
-        "compacts_at": int(compaction_ceiling(ctx_limit)),
+        "until_compact": tokens_until_compaction(r["last_context"], ctx_limit, r.get("project_dir") or None),
+        "compacts_at": int(compaction_ceiling(ctx_limit, r.get("project_dir") or None)),
         "turns": r["turns"],
         "compact_count": r["compact_count"],
         "duration": duration,
@@ -366,7 +366,7 @@ def main() -> None:
     print(format_current_state(current_state))
 
     print("### Context Growth Curve\n")
-    chart = draw_chart(r["context_history"], context_limit=ctx_limit)
+    chart = draw_chart(r["context_sizes"], context_limit=ctx_limit)
     if chart:
         print(chart)
     print()
@@ -385,7 +385,7 @@ def main() -> None:
     # segment too young for a rate falls back to the session's typical step.
     breakdown_data = calc_per_turn_breakdown(
         r, ctx_limit,
-        overall_growth if overall_growth and overall_growth > 0 else typical_growth(r["context_history"]),
+        overall_growth if overall_growth and overall_growth > 0 else typical_growth(r["context_sizes"]),
     )
     print(format_per_turn_breakdown(breakdown_data))
 

@@ -25,8 +25,7 @@ AUTO_COMPACT_PCT_ENV = "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"
 _OVERSHOOT = 1.25
 _MIN_PCT_FOR_ESTIMATE = 5
 
-_SETTINGS_CACHE = {}
-_SETTINGS_KEY = None
+_JSON_CACHE = {}  # path -> ((inode, mtime_ns, size), parsed settings)
 
 
 def _claude_settings_path():
@@ -34,20 +33,45 @@ def _claude_settings_path():
     return os.path.join(base, "settings.json")
 
 
-def _load_claude_settings():
-    """Claude Code's own user settings, re-read when the file changes."""
-    global _SETTINGS_CACHE, _SETTINGS_KEY
-    path = _claude_settings_path()
+def _load_settings_file(path):
+    """A Claude Code settings file as a dict, re-read when it changes."""
     try:
-        key = (path, os.path.getmtime(path))
-        if key != _SETTINGS_KEY:
-            with open(path, "r") as f:
-                data = json.load(f)
-            _SETTINGS_CACHE = data if isinstance(data, dict) else {}
-            _SETTINGS_KEY = key
+        st = os.stat(path)
+    except OSError:
+        _JSON_CACHE.pop(path, None)
+        return {}
+    # More than the mtime: two writes inside one tick of a coarse filesystem
+    # clock share one, so a change of size or (for a save by rename) of inode
+    # counts too.
+    key = (st.st_ino, st.st_mtime_ns, st.st_size)
+    cached = _JSON_CACHE.get(path)
+    if cached and cached[0] == key:
+        return cached[1]
+    try:
+        with open(path, "r") as f:
+            data = json.load(f)
     except (OSError, ValueError):
-        _SETTINGS_CACHE, _SETTINGS_KEY = {}, None
-    return _SETTINGS_CACHE
+        data = {}
+    data = data if isinstance(data, dict) else {}
+    _JSON_CACHE[path] = (key, data)
+    return data
+
+
+def _load_claude_settings():
+    """Claude Code's own user settings."""
+    return _load_settings_file(_claude_settings_path())
+
+
+def _settings_layers(project_dir=None):
+    """The Claude Code settings visible here, highest precedence first: the
+    project's local and shared settings (when the project is known), then the
+    user's. Managed settings and launch flags are not visible."""
+    layers = []
+    if project_dir:
+        for name in ("settings.local.json", "settings.json"):
+            layers.append(_load_settings_file(os.path.join(project_dir, ".claude", name)))
+    layers.append(_load_claude_settings())
+    return layers
 
 
 def parse_token_count(value):
@@ -76,38 +100,45 @@ def _settings_model_name(model_id):
     return re.sub(r"-\d{8}$", "", name)
 
 
-def claude_env_setting(name):
+def claude_env_setting(name, project_dir=None):
     """A Claude Code environment setting: the process environment first, then
-    the `env` block of the user settings, which Claude Code applies too (a tool
-    in another terminal does not inherit it)."""
+    the `env` blocks of the settings files, which Claude Code applies too (a
+    tool in another terminal does not inherit them)."""
     value = os.environ.get(name)
-    if value is None:
-        env = _load_claude_settings().get("env")
-        if isinstance(env, dict):
-            value = env.get(name)
-    return value
+    if value is not None:
+        return value
+    for settings in _settings_layers(project_dir):
+        env = settings.get("env")
+        if isinstance(env, dict) and env.get(name) is not None:
+            return env[name]
+    return None
 
 
-def configured_auto_compact_window(model_id):
+def configured_auto_compact_window(model_id, project_dir=None):
     """The auto-compact window the user set, or None when the session is on the default.
 
     Follows Claude Code's precedence: the environment variable, then the
     per-model entry `/autocompact` saves under `modelSettings`, then the
-    top-level `autoCompactWindow`. Only user settings are read; a window set
-    for one launch or in project and managed settings is not visible here.
+    top-level `autoCompactWindow`. The project's settings files (when
+    `project_dir` is given) are read ahead of the user's; managed settings and
+    a window set for one launch are not visible here.
     """
-    settings = _load_claude_settings()
-    from_env = parse_token_count(claude_env_setting(AUTO_COMPACT_WINDOW_ENV))
+    layers = _settings_layers(project_dir)
+    from_env = parse_token_count(claude_env_setting(AUTO_COMPACT_WINDOW_ENV, project_dir))
     if from_env is not None:
         # Claude Code raises a too-small value to its minimum instead of ignoring it.
         return max(from_env, MIN_AUTO_COMPACT_WINDOW)
 
-    per_model = settings.get("modelSettings")
-    if isinstance(per_model, dict) and model_id:
+    # Claude Code merges the files, so a per-model entry in any of them comes
+    # before a top-level value in any of them; within each, the higher file wins.
+    name = _settings_model_name(model_id) if model_id else None
+    for settings in layers:
+        per_model = settings.get("modelSettings")
+        if not (isinstance(per_model, dict) and name):
+            continue
         # Entries are saved under the model's canonical name, while the live
         # ID may carry a date or [1m] suffix. The names must be equal: an entry
         # for claude-opus-5 says nothing about claude-opus-5-5.
-        name = _settings_model_name(model_id)
         for key, entry in per_model.items():
             if not isinstance(key, str) or _settings_model_name(key) != name:
                 continue
@@ -118,49 +149,65 @@ def configured_auto_compact_window(model_id):
                 if saved is not None and saved >= MIN_AUTO_COMPACT_WINDOW:
                     return saved
 
-    top_level = parse_token_count(settings.get("autoCompactWindow"))
-    if top_level is not None and top_level >= MIN_AUTO_COMPACT_WINDOW:
-        return top_level
+    for settings in layers:
+        top_level = parse_token_count(settings.get("autoCompactWindow"))
+        if top_level is not None and top_level >= MIN_AUTO_COMPACT_WINDOW:
+            return top_level
     return None
 
 
-def get_auto_compact_window(model_id, context_limit=None):
+def get_auto_compact_window(model_id, context_limit=None, project_dir=None):
     """The window a session on this model is expected to compact in.
 
-    The user's setting when there is one, else Claude Code's default for the
-    model, and never more than the model's own context window.
+    The configured setting when there is one (project settings first, when
+    `project_dir` is given, then the user's), else Claude Code's default for
+    the model, and never more than the model's own context window.
     """
     if context_limit is None:
         context_limit = get_context_limit(model_id or "")
-    window = configured_auto_compact_window(model_id or "")
+    window = configured_auto_compact_window(model_id or "", project_dir)
     if window is None:
         window = get_default_auto_compact_window(model_id or "", context_limit)
     return min(window, context_limit) if context_limit > 0 else window
 
 
-def compaction_ceiling(window):
+def compaction_ceiling(window, project_dir=None):
     """Context size at which a session in `window` compacts.
 
     The window less COMPACT_BUFFER, or earlier when
-    CLAUDE_AUTOCOMPACT_PCT_OVERRIDE (environment, else the `env` block of the
-    user settings) sets a lower percentage.
+    CLAUDE_AUTOCOMPACT_PCT_OVERRIDE (environment, else the `env` blocks of
+    the project's and the user's settings) sets a lower percentage.
     """
     ceiling = window - COMPACT_BUFFER
-    pct = auto_compact_pct()
+    pct = auto_compact_pct(project_dir)
     if pct is not None:
         ceiling = min(ceiling, window * pct / 100)
     return ceiling
 
 
-def auto_compact_pct():
+def auto_compact_pct(project_dir=None):
     """CLAUDE_AUTOCOMPACT_PCT_OVERRIDE as a whole percentage 1-100, or None."""
-    value = claude_env_setting(AUTO_COMPACT_PCT_ENV)
+    value = claude_env_setting(AUTO_COMPACT_PCT_ENV, project_dir)
     text = str(value).strip() if value is not None else ""
     # isdigit() alone accepts superscripts and other digits int() rejects.
     if not (text.isascii() and text.isdigit()):
         return None
     pct = int(text)
     return pct if 1 <= pct <= 100 else None
+
+
+def compaction_pre_tokens(entry):
+    """The context size Claude Code recorded on a compaction marker, or None.
+
+    `compact_boundary` entries carry it as compactMetadata.preTokens; older
+    transcripts and `summary` entries do not, and the last response's
+    snapshot stands in for it.
+    """
+    meta = entry.get("compactMetadata") if isinstance(entry, dict) else None
+    value = meta.get("preTokens") if isinstance(meta, dict) else None
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+        return int(value)
+    return None
 
 
 def widen_for_overshoot(window, context_limit, peak_tokens):

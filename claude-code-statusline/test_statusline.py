@@ -20,6 +20,10 @@ os.environ.pop("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", None)
 
 import statusline
 from statusline_core import api_clients, calculations, git_info, render, transcript
+import claude_tui_core.network as core_network
+
+# Nor from this machine's usage cache (the model-scoped bars read it).
+core_network.USAGE_CACHE_PATH = os.path.join(_ISOLATED_CONFIG.name, "usage-cache.json")
 from statusline_core.constants import DEFAULT_CONTEXT_LIMIT
 
 
@@ -208,6 +212,34 @@ class TestTranscriptParsing(unittest.TestCase):
         self.assertEqual(m["cache_read_tokens_total"], 2000)
         # The zero-usage synthetic line is not a context snapshot.
         self.assertEqual(m["context_per_turn"], [(1, 1021)])
+
+    def test_scoped_limits_share_the_weekly_line(self):
+        limit = {"kind": "weekly_scoped", "percent": 92, "resets_at": "2099-01-01T00:00:00Z",
+                 "scope": {"model": {"id": "claude-fable-5-2", "display_name": "Fable"}}}
+        usage = {"seven_day": {"utilization": 48, "resets_at": "2099-01-01T00:00:00Z"}, "limits": [limit]}
+        ds = mock.Mock(usage=usage, bar_length=20, metrics={"recent_tools": [], "current_turn_file_edits": {}})
+        plain = re.sub(r"\x1b\[[0-9;]*m", "", render.build_line3_parts(ds)[0])
+        self.assertIn("W 48%", plain)
+        self.assertIn("F 92%", plain)
+        self.assertIn("Fable", plain)
+        # A config saved before the scoped bars existed that hides the weekly
+        # bar hides them too; an explicit entry wins.
+        def visible_with(custom):
+            def get_setting(*keys, default=None):
+                node = {"custom": custom}
+                for key in keys:
+                    if not isinstance(node, dict) or key not in node:
+                        return default
+                    node = node[key]
+                return node
+            with mock.patch.object(render, "get_setting", get_setting), \
+                    mock.patch.object(render, "is_visible",
+                                      lambda line, comp: get_setting("custom", line, comp, default=True)):
+                return render._scoped_visible()
+        self.assertTrue(visible_with({}))
+        self.assertFalse(visible_with({"line3": {"usage_weekly": False}}))
+        self.assertTrue(visible_with({"line3": {"usage_weekly": False, "usage_scoped": True}}))
+        self.assertFalse(visible_with({"line3": {"usage_scoped": False}}))
 
     def test_compaction_tick_follows_the_percentage_override(self):
         with mock.patch.dict(os.environ, {"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50"}):

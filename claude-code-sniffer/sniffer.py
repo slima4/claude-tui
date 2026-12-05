@@ -953,7 +953,15 @@ def main():
     signal.signal(signal.SIGINT, shutdown)
     signal.signal(signal.SIGTERM, shutdown)
 
-    server.serve_forever()
+    try:
+        server.serve_forever()
+    finally:
+        # Signals exit through os._exit above; this covers serve_forever
+        # ending any other way (an unhandled error), which would otherwise
+        # leak the log file and leave a stale port file behind.
+        port_file.unlink(missing_ok=True)
+        server.close()
+        server.server_close()
 
 
 if __name__ == "__main__":

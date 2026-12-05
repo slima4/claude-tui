@@ -217,6 +217,28 @@ def _load_oauth_token():
     return None
 
 
+# How old the usage cache may be for the statusline to show the model-scoped
+# limits from it. The monitor refreshes it; weekly limits move slowly.
+SCOPED_LIMITS_MAX_AGE = 30 * 60
+
+
+def cached_scoped_limits(max_age=SCOPED_LIMITS_MAX_AGE):
+    """The plan's `limits` list from the usage cache, when it is fresh.
+
+    Reads the file only, never the API: the statusline's stdin carries the
+    account-wide windows but not the model-scoped ones, and the cache has them
+    whenever the monitor has run recently. None when absent or stale.
+    """
+    cache = _read_json_file(USAGE_CACHE_PATH)
+    if not isinstance(cache, dict):
+        return None
+    fetched_at = cache.get("fetched_at")
+    if not isinstance(fetched_at, (int, float)) or time.time() - fetched_at > max_age:
+        return None
+    limits = cache.get("limits")
+    return limits if isinstance(limits, list) and limits else None
+
+
 def _build_usage_cache(data):
     """Build a usage cache dict from API response data."""
     return {

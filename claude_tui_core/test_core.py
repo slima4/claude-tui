@@ -232,6 +232,75 @@ class TestContextWindow(unittest.TestCase):
         self.assertEqual(widen(400_000, 1_000_000, 613_000), 1_000_000)
         self.assertEqual(widen(200_000, 200_000, 999_000), 200_000)
 
+    def test_project_settings_come_before_the_users(self):
+        def write(path, data):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                json.dump(data, f)
+        with tempfile.TemporaryDirectory() as user, tempfile.TemporaryDirectory() as project:
+            write(os.path.join(user, "settings.json"), {"autoCompactWindow": 300_000})
+            shared = os.path.join(project, ".claude", "settings.json")
+            local = os.path.join(project, ".claude", "settings.local.json")
+            with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": user}):
+                os.environ.pop("CLAUDE_CODE_AUTO_COMPACT_WINDOW", None)
+                get = context_window.get_auto_compact_window
+                self.assertEqual(get("claude-fable-5-2"), 300_000)
+                self.assertEqual(get("claude-fable-5-2", project_dir=project), 300_000)
+                write(shared, {"autoCompactWindow": 500_000})
+                self.assertEqual(get("claude-fable-5-2", project_dir=project), 500_000)
+                write(local, {"autoCompactWindow": 600_000})
+                self.assertEqual(get("claude-fable-5-2", project_dir=project), 600_000)
+                # Without the project, only the user's file counts.
+                self.assertEqual(get("claude-fable-5-2"), 300_000)
+                # A per-model entry anywhere comes before any top-level value.
+                write(os.path.join(user, "settings.json"),
+                      {"modelSettings": {"claude-fable-5-2": {"autoCompactWindow": 700_000}}})
+                self.assertEqual(get("claude-fable-5-2", project_dir=project), 700_000)
+                # The env block of a project file counts as well.
+                write(local, {"env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "250k",
+                                      "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50"}})
+                self.assertEqual(get("claude-fable-5-2", project_dir=project), 250_000)
+                os.environ.pop("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", None)
+                self.assertEqual(context_window.compaction_ceiling(400_000, project), 200_000)
+                self.assertEqual(context_window.compaction_ceiling(400_000), 367_000)
+
+    def test_settings_rewritten_within_one_clock_tick(self):
+        with tempfile.TemporaryDirectory() as user:
+            path = os.path.join(user, "settings.json")
+            with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": user}):
+                os.environ.pop("CLAUDE_CODE_AUTO_COMPACT_WINDOW", None)
+                with open(path, "w") as f:
+                    json.dump({"autoCompactWindow": 300_000}, f)
+                stamp = os.stat(path).st_mtime_ns
+                self.assertEqual(context_window.get_auto_compact_window("claude-fable-5-2"), 300_000)
+                with open(path, "w") as f:
+                    json.dump({"autoCompactWindow": 500_000, "theme": "dark"}, f)
+                os.utime(path, ns=(stamp, stamp))  # same mtime as the first write
+                self.assertEqual(context_window.get_auto_compact_window("claude-fable-5-2"), 500_000)
+
+    def test_response_counter(self):
+        from claude_tui_core.models import ResponseCounter
+        counter = ResponseCounter()
+        usage = {"input_tokens": 1, "cache_read_input_tokens": 100, "output_tokens": 10}
+        line = {"id": "msg_1", "usage": usage}
+        self.assertTrue(counter.new_response(line))
+        self.assertFalse(counter.new_response(line))
+        self.assertTrue(counter.new_thinking(line))
+        self.assertFalse(counter.new_thinking(line))
+        self.assertEqual(counter.add_usage(line)["cache_read_input_tokens"], 100)
+        self.assertEqual(counter.add_usage(line)["cache_read_input_tokens"], 0)  # repeat line
+        # Lines without an id each stand for a response.
+        self.assertTrue(counter.new_response({}))
+        self.assertTrue(counter.new_response({}))
+
+    def test_compaction_pre_tokens(self):
+        pre = context_window.compaction_pre_tokens
+        self.assertEqual(pre({"type": "system", "subtype": "compact_boundary",
+                              "compactMetadata": {"trigger": "auto", "preTokens": 372140}}), 372140)
+        for entry in ({"type": "summary"}, {"compactMetadata": {"preTokens": 0}},
+                      {"compactMetadata": {"preTokens": "x"}}, {"compactMetadata": None}):
+            self.assertIsNone(pre(entry))
+
     def test_compaction_ceiling(self):
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", None)
@@ -321,6 +390,24 @@ class TestNetwork(unittest.TestCase):
         res = format_usage_session(usage)
         self.assertIn("S", res)
         self.assertIn("50%", res)
+
+    def test_cached_scoped_limits_only_while_fresh(self):
+        from claude_tui_core import network
+        limits = [{"kind": "weekly_scoped", "percent": 92,
+                   "scope": {"model": {"id": "claude-fable-5-2", "display_name": "Fable"}}}]
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "usage-cache.json")
+            with patch.object(network, "USAGE_CACHE_PATH", path):
+                self.assertIsNone(network.cached_scoped_limits())  # no cache yet
+                with open(path, "w") as f:
+                    json.dump({"fetched_at": time.time(), "limits": limits}, f)
+                self.assertEqual(network.cached_scoped_limits(), limits)
+                with open(path, "w") as f:
+                    json.dump({"fetched_at": time.time() - 3600, "limits": limits}, f)
+                self.assertIsNone(network.cached_scoped_limits())  # stale
+                with open(path, "w") as f:
+                    json.dump({"fetched_at": time.time(), "limits": []}, f)
+                self.assertIsNone(network.cached_scoped_limits())
 
     def test_format_usage_null_window(self):
         # /api/oauth/usage returns `five_hour: null` on weekly-only plans;

@@ -11,7 +11,10 @@ Output: Warning shown to Claude before editing.
 Exit code: Always 0 (never blocks, just warns).
 """
 
+import functools
 import json
+import os
+import re
 import sys
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
@@ -32,7 +35,9 @@ def find_project_transcripts(cwd):
     if not projects_dir.exists():
         return []
 
-    cwd_key = cwd.replace("/", "-").lstrip("-")
+    # Claude Code names a project's directory after its path with every
+    # character other than a letter or digit turned into "-".
+    cwd_key = re.sub(r"[^A-Za-z0-9]", "-", cwd).lstrip("-")
     cutoff = datetime.now(timezone.utc) - timedelta(days=DAYS_LOOKBACK)
     transcripts = []
 
@@ -53,10 +58,41 @@ def find_project_transcripts(cwd):
     return transcripts
 
 
-def get_file_churn(file_path, transcripts):
+def normalize_path(path, base=""):
+    """Absolute, symlink-free form of a path, a relative one taken from `base`.
+
+    Older transcripts can record a relative path, and the same file can be
+    reached through a symlink (/tmp and /private/tmp on macOS).
+    """
+    path = os.path.expanduser(path)
+    if not os.path.isabs(path) and base:
+        path = os.path.join(base, path)
+    return _realpath(path)
+
+
+@functools.lru_cache(maxsize=4096)
+def _realpath(path):
+    # Each hook run resolves every Edit/Write path in two weeks of transcripts,
+    # mostly the same few files.
+    return os.path.realpath(path)
+
+
+def _is_target(fp, base, target):
+    """Whether a recorded path names the file being edited. A malformed
+    entry (not a string, an embedded NUL) names nothing."""
+    if not isinstance(fp, str) or not fp:
+        return False
+    try:
+        return normalize_path(fp, base) == target
+    except ValueError:
+        return False
+
+
+def get_file_churn(file_path, transcripts, cwd=""):
     """Check how many sessions and total edits a file has across transcripts."""
     total_edits = 0
     sessions_with_edits = set()
+    target = normalize_path(file_path, cwd)
 
     for t_path in transcripts:
         session_edits = 0
@@ -76,10 +112,13 @@ def get_file_churn(file_path, transcripts):
                     if not session_id and "sessionId" in obj:
                         session_id = obj["sessionId"]
 
-                    if obj.get("type") != "assistant" or "message" not in obj:
+                    if not isinstance(obj, dict) or obj.get("type") != "assistant":
+                        continue
+                    message = obj.get("message")
+                    if not isinstance(message, dict):
                         continue
 
-                    content = obj["message"].get("content", [])
+                    content = message.get("content", [])
                     if not isinstance(content, list):
                         continue
 
@@ -89,9 +128,13 @@ def get_file_churn(file_path, transcripts):
                         tool = block.get("name", "")
                         if tool not in ("Edit", "Write"):
                             continue
-                        inp = block.get("input", {})
+                        inp = block.get("input")
+                        if not isinstance(inp, dict):
+                            continue
                         fp = inp.get("file_path", inp.get("path", ""))
-                        if fp == file_path:
+                        base = obj.get("cwd")
+                        base = base if isinstance(base, str) else cwd
+                        if _is_target(fp, base, target):
                             session_edits += 1
 
         except (FileNotFoundError, PermissionError):
@@ -123,7 +166,7 @@ def main():
     if not transcripts:
         return
 
-    total_edits, session_count = get_file_churn(file_path, transcripts)
+    total_edits, session_count = get_file_churn(file_path, transcripts, cwd)
 
     if session_count >= CHURN_THRESHOLD_SESSIONS or total_edits >= CHURN_THRESHOLD_EDITS:
         name = Path(file_path).name

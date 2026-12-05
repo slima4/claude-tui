@@ -14,10 +14,14 @@ from claude_tui_core.models import (
     DEFAULT_CONTEXT_LIMIT, 
     COMPACT_BUFFER, 
     get_context_limit,
-    uncounted_usage,
+    ResponseCounter,
     cache_write_cost,
 )
-from claude_tui_core.context_window import get_auto_compact_window, widen_for_overshoot
+from claude_tui_core.context_window import (
+    compaction_pre_tokens,
+    get_auto_compact_window,
+    widen_for_overshoot,
+)
 CONTEXT_LIMIT = DEFAULT_CONTEXT_LIMIT  # backward compat
 from claude_tui_core.settings import (
     load_settings, 
@@ -143,10 +147,9 @@ def parse_transcript(path):
     window = DEFAULT_CONTEXT_LIMIT
     segment_peak = 0  # largest context seen since the last compaction
     snapshot_limit = None  # window of the last finished segment that had a response
-    counted_usage = {}  # response ID -> usage already added to the totals
-    seen_responses = set()  # response IDs already counted
-    thinking_responses = set()  # response IDs already counted as thinking
+    counter = ResponseCounter()  # each response counted once, not once per line
     response_at = {}  # response ID -> (per_response index, context_history index or None)
+    session_cwd = ""  # project the session ran in, for its project settings
     subagents = set()
     agent_labels = {}  # tool_use_id -> description
     current_turn = 0
@@ -167,11 +170,13 @@ def parse_transcript(path):
             if r["start_time"] is None:
                 r["start_time"] = ts
             r["end_time"] = ts
+        if not session_cwd and isinstance(obj.get("cwd"), str):
+            session_cwd = obj["cwd"]
         if not r["model"] and etype == "assistant" and "message" in obj:
             r["model"] = obj["message"].get("model", "")
             if r["model"]:
                 model_limit = get_context_limit(r["model"])
-                window = get_auto_compact_window(r["model"], model_limit)
+                window = get_auto_compact_window(r["model"], model_limit, session_cwd or None)
 
         # User turns
         if etype == "user" and not obj.get("isMeta"):
@@ -276,10 +281,8 @@ def parse_transcript(path):
             usage = msg.get("usage", {})
             # One response spans a line per content block: count it once.
             msg_id = msg.get("id")
-            if not msg_id or msg_id not in seen_responses:
+            if counter.new_response(msg):
                 r["responses"] += 1
-                if msg_id:
-                    seen_responses.add(msg_id)
             r["last_assist_ts"] = ts
             r["waiting_for_response"] = False
             has_thinking = False
@@ -367,11 +370,9 @@ def parse_transcript(path):
                                         trace_entry = name.lower()
                                         r["event_log"].append((ts, trace_entry))
                                 r["recent_tools"].append(trace_entry)
-            if has_thinking and not (msg_id and msg_id in thinking_responses):
+            if has_thinking and counter.new_thinking(msg):
                 r["thinking_count"] += 1
                 r["turn_thinking"] += 1
-                if msg_id:
-                    thinking_responses.add(msg_id)
             usage = usage or {}
             inp_t = usage.get("input_tokens") or 0
             cache_r = usage.get("cache_read_input_tokens") or 0
@@ -382,7 +383,7 @@ def parse_transcript(path):
             if inp_t + cache_r + cache_c + out_t > 0:
                 # A response spans one transcript line per content block, each
                 # repeating its usage: add it to the totals only once.
-                new = uncounted_usage(counted_usage, msg)
+                new = counter.add_usage(msg)
                 r["tokens"]["input"] += new["input_tokens"]
                 r["tokens"]["cache_read"] += new["cache_read_input_tokens"]
                 r["tokens"]["cache_creation"] += new["cache_creation_input_tokens"]
@@ -445,7 +446,7 @@ def parse_transcript(path):
             r["event_log"].append((ts, f"⚡ compaction #{r['compact_count']}"))
             r["compact_events"].append({
                 "turn": current_turn,
-                "context_before": last_context,
+                "context_before": compaction_pre_tokens(obj) or last_context,
                 "limit": segment_limit,
                 "turns_since_last": r["turns_since_compact"],
             })
@@ -472,6 +473,7 @@ def parse_transcript(path):
     else:
         r["context_limit"] = widen_for_overshoot(window, model_limit, segment_peak)
     r["model_context_limit"] = model_limit
+    r["project_dir"] = session_cwd  # for the project's own Claude Code settings
     return r
 
 # ── Formatting helpers ────────────────────────────────────────────────

@@ -6,6 +6,7 @@ import os
 import sys
 
 from statusline_core.api_clients import (
+    cached_scoped_limits,
     fetch_api_status,
     format_api_status,
 )
@@ -61,8 +62,9 @@ def main():
     )
 
     ctx_used = basic["context_tokens"]
+    project_dir = basic["project_dir"] or None
     ctx_metrics = calculate_context_metrics(
-        ctx_used, context_limit, basic["used_percentage"]
+        ctx_used, context_limit, basic["used_percentage"], project_dir
     )
     ratio = ctx_metrics["ratio"]
 
@@ -77,6 +79,12 @@ def main():
         branch_part = format_git_branch(branch, get_git_diff_stat())
 
     usage = basic["usage"]
+    if usage is not None:
+        # Model-scoped limits (e.g. a model's own weekly limit) are not in
+        # stdin; show them from the monitor's usage cache while it is fresh.
+        limits = cached_scoped_limits()
+        if limits:
+            usage = {**usage, "limits": limits}
 
     ds = DisplayState(
         model=basic["model"],
@@ -92,6 +100,7 @@ def main():
         compact_prediction=calculate_compaction_prediction(
             ctx_used, context_limit, metrics["turns_since_compact"],
             metrics, ratio, detailed=term_cols_padded >= 140,
+            project_dir=project_dir,
         ),
         sparkline_part=build_sparkline(metrics["context_history"], width=spark_width),
         cost_str=f"${cost:.2f}" if cost >= 0.01 else "<$0.01",

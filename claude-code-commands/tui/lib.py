@@ -22,11 +22,12 @@ from claude_tui_core.models import (
     DEFAULT_CONTEXT_LIMIT,
     get_context_limit,
     split_cache_creation,
-    uncounted_usage,
+    ResponseCounter,
     cache_write_cost,
 )
 from claude_tui_core.context_window import (
     compaction_ceiling,
+    compaction_pre_tokens,
     get_auto_compact_window,
     widen_for_overshoot,
 )
@@ -70,7 +71,9 @@ def create_empty_result(path: str) -> dict[str, Any]:
             "cache_creation_1h": 0,  # share of cache_creation written to the 1-hour cache
             "output": 0,
         },
-        "context_history": [],
+        # Context size of each response, None at each compaction. (The
+        # monitor's and statusline's context_history is output tokens.)
+        "context_sizes": [],
         "per_response": [],
         "tool_counts": Counter(),
         "tool_errors": 0,
@@ -377,10 +380,10 @@ _SNAPSHOT_COUNTERS = ("ctx", "input", "cache_read", "cache_creation", "cache_cre
 def current_segment(r: dict[str, Any]) -> list[dict[str, Any]]:
     """The per-response snapshots since the last compaction.
 
-    context_history holds one entry per per_response row, plus a None marker
+    context_sizes holds one entry per per_response row, plus a None marker
     at each compaction, so the rows before the last marker are counted there.
     """
-    history = r["context_history"]
+    history = r["context_sizes"]
     markers = [i for i, v in enumerate(history) if v is None]
     if not markers:
         return list(r["per_response"])
@@ -394,7 +397,7 @@ def merge_response_context(
 ) -> dict[str, Any]:
     """Merge response context into accumulated data."""
     if ctx_data:
-        data["context_history"].append(ctx_data["ctx"])
+        data["context_sizes"].append(ctx_data["ctx"])
         data["per_response"].append(ctx_data)
     return data
 
@@ -430,7 +433,7 @@ def merge_compaction(
 ) -> dict[str, Any]:
     """Merge compaction into accumulated data."""
     data["compact_count"] += 1
-    data["context_history"].append(None)
+    data["context_sizes"].append(None)
     data["compact_events"].append(compaction)
     data["turns_since_compact"] = 0
     return data
@@ -452,18 +455,19 @@ def parse_transcript(path: str) -> dict[str, Any]:
     data = create_empty_result(path)
 
     lines = read_transcript_lines(path)
-    counted_usage: dict = {}  # response ID -> usage already added to the totals
+    counter = ResponseCounter()  # each response counted once, not once per line
     segment_peak = 0  # largest context seen since the last compaction
-    # response ID -> where its snapshot sits in per_response / context_history
+    # response ID -> where its snapshot sits in per_response / context_sizes
     snapshot_at: dict = {}
-    seen_responses: set = set()  # response IDs already counted
-    thinking_responses: set = set()  # response IDs already counted as thinking
+    session_cwd = ""  # project the session ran in, for its project settings
 
     for line in lines:
         obj = parse_json_line(line)
         if obj is None:
             continue
 
+        if not session_cwd and isinstance(obj.get("cwd"), str):
+            session_cwd = obj["cwd"]
         ts = obj.get("timestamp")
         timestamps = update_timestamps(ts)
         data = merge_timestamps(data, timestamps)
@@ -488,22 +492,18 @@ def parse_transcript(path: str) -> dict[str, Any]:
             # repeating its usage. Counts, totals and the per-response list
             # take a response once; a repeat only confirms the context size.
             msg_id = msg.get("id")
-            if not msg_id or msg_id not in seen_responses:
+            if counter.new_response(msg):
                 data["responses"] += 1
-                if msg_id:
-                    seen_responses.add(msg_id)
 
             tool_data = calc_tool_uses(content)
-            if tool_data["has_thinking"] and msg_id:
-                if msg_id in thinking_responses:
-                    tool_data["has_thinking"] = False
-                thinking_responses.add(msg_id)
+            if tool_data["has_thinking"] and not counter.new_thinking(msg):
+                tool_data["has_thinking"] = False
             data = merge_tool_uses(data, tool_data)
             data["subagents"] = data.get("subagents", set()) | tool_data["subagent_ids"]
 
             usage_data = calc_usage(usage)
             if usage_data:
-                new = uncounted_usage(counted_usage, msg)
+                new = counter.add_usage(msg)
                 data = merge_usage(data, {
                     "input": new["input_tokens"],
                     "cache_read": new["cache_read_input_tokens"],
@@ -523,7 +523,7 @@ def parse_transcript(path: str) -> dict[str, Any]:
                     if msg_id:
                         snapshot_at[msg_id] = (
                             len(data["per_response"]) - 1,
-                            len(data["context_history"]) - 1,
+                            len(data["context_sizes"]) - 1,
                         )
                 elif ctx_data is not None:
                     # A later line of the same response can report more of any
@@ -532,14 +532,14 @@ def parse_transcript(path: str) -> dict[str, Any]:
                     stored = data["per_response"][at_response]
                     for key in _SNAPSHOT_COUNTERS:
                         stored[key] = max(stored.get(key, 0), ctx_data[key])
-                    data["context_history"][at_history] = stored["ctx"]
+                    data["context_sizes"][at_history] = stored["ctx"]
                 if ctx_data is not None:
                     data["last_context"] = ctx_data["ctx"]
                     segment_peak = max(segment_peak, ctx_data["ctx"])
 
         if is_compaction_event(obj):
             compaction = calc_compaction(
-                data.get("last_context", 0),
+                compaction_pre_tokens(obj) or data.get("last_context", 0),
                 data["turns"],
                 ts,
                 data["turns_since_compact"],
@@ -555,7 +555,7 @@ def parse_transcript(path: str) -> dict[str, Any]:
     # window; that is decided per segment, so one oversized segment long ago
     # does not change what the current one is measured against.
     model_limit = get_context_limit(data["model"])
-    window = get_auto_compact_window(data["model"], model_limit)
+    window = get_auto_compact_window(data["model"], model_limit, session_cwd or None)
     snapshot_limit = None  # window of the last finished segment that had a response
     for evt in data["compact_events"]:
         peak = evt.pop("segment_peak", 0)
@@ -563,6 +563,7 @@ def parse_transcript(path: str) -> dict[str, Any]:
         if peak > 0:
             snapshot_limit = evt["limit"]
     data["model_context_limit"] = model_limit
+    data["project_dir"] = session_cwd  # for the project's own Claude Code settings
     if segment_peak == 0 and snapshot_limit is not None:
         # Nothing has arrived since the last compaction, so last_context is
         # still the snapshot from before it: keep that segment's window.
@@ -583,9 +584,9 @@ def get_pricing(model: str) -> dict[str, float]:
     return MODEL_PRICING["claude-sonnet-4-6"]
 
 
-def tokens_until_compaction(last_context: int, ctx_limit: int) -> int:
+def tokens_until_compaction(last_context: int, ctx_limit: int, project_dir: str | None = None) -> int:
     """Tokens the session can still add before it compacts, never negative."""
-    return max(0, int(compaction_ceiling(ctx_limit) - last_context))
+    return max(0, int(compaction_ceiling(ctx_limit, project_dir) - last_context))
 
 
 def cache_write_rate(tokens: dict[str, int], cost: dict[str, float], pricing: dict[str, float]) -> float:

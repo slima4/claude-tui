@@ -486,6 +486,25 @@ class TestParseTranscript(unittest.TestCase):
         finally:
             os.unlink(path)
 
+    def test_compaction_uses_the_recorded_pre_tokens(self):
+        boundary = {"type": "system", "subtype": "compact_boundary",
+                    "compactMetadata": {"trigger": "auto", "preTokens": 372_140}}
+        entries = [
+            self._make_user_turn(1),
+            self._with_model(self._make_assistant_usage(cache_r=355_000, turn=1), "claude-fable-5-2"),
+            boundary,
+            self._make_compaction(),
+        ]
+        path = self._write_jsonl(entries)
+        try:
+            r = parse_transcript(path)
+            # The marker's own figure, not the last response's snapshot ...
+            self.assertEqual(r["compact_events"][0]["context_before"], 372_140)
+            # ... and a marker without one falls back to the snapshot.
+            self.assertEqual(r["compact_events"][1]["context_before"], 355_000)
+        finally:
+            os.unlink(path)
+
     def test_null_usage_fields_are_zero(self):
         entry = self._make_assistant_usage(input_t=5000, turn=1)
         entry["message"]["usage"]["cache_read_input_tokens"] = None

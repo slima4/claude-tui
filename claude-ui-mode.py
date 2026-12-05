@@ -79,7 +79,7 @@ CUSTOM_HELP = f"""\
           sparkline, cost, duration, compact_count, efficiency, session_id
   {DIM}Line 2:{RESET} usage, cwd, git_branch, turns, files, errors, cache,
           thinking, cost_per_turn, agents, api_status
-  {DIM}Line 3:{RESET} usage_weekly, tool_trace, file_edits
+  {DIM}Line 3:{RESET} usage_weekly, usage_scoped, tool_trace, file_edits
 
 {BOLD}Presets:{RESET}
   {CYAN}all{RESET}        Show all components
@@ -131,15 +131,7 @@ def show_current():
         print(f"  Current mode: {BOLD}{CYAN}compact{RESET}")
     else:
         # Check if custom components configured
-        cfg = load_config()
-        custom = cfg.get("custom", {})
-        has_custom = (
-            any(custom.get("line1", {}).values())
-            or any(custom.get("line2", {}).values())
-            or any(custom.get("line3", {}).values())
-        )
-
-        if has_custom:
+        if has_custom_components(load_config().get("custom", {})):
             print(f"  Current mode: {BOLD}{CYAN}custom{RESET}")
         else:
             print(f"  Current mode: {BOLD}{CYAN}full{RESET}")
@@ -219,6 +211,13 @@ COMPONENTS = [
         1,
     ),
     (
+        "usage_scoped",
+        "line3",
+        "Plan % (one model)",
+        lambda: build_progress_bar(0.84, 20),
+        1,
+    ),
+    (
         "tool_trace",
         "line3",
         "Tool trace",
@@ -255,7 +254,7 @@ PRESETS = {
             "api_status": False,
             "usage": False,
         },
-        "line3": {"file_edits": False, "usage_weekly": False},
+        "line3": {"file_edits": False, "usage_weekly": False, "usage_scoped": False},
     },
     "focused": {
         "line1": {
@@ -284,6 +283,22 @@ def save_config(cfg):
         json.dump(cfg, f, indent=2)
         f.write("\n")
     os.replace(tmp, CONFIG_PATH)
+
+
+def has_custom_components(custom):
+    """Whether the custom config changes anything: a hidden component, another
+    widget or another right-edge buffer.
+
+    A component is visible unless set to False, so `--hide` saves only False
+    entries and a config of all True entries looks the same as full mode.
+    """
+    for line in ("line1", "line2", "line3"):
+        values = custom.get(line, {})
+        if isinstance(values, dict) and any(v is False for v in values.values()):
+            return True
+    if custom.get("buffer", 30) != 30:
+        return True
+    return get_widget(custom) != "matrix"
 
 
 def get_toggle(custom, comp_id, line):

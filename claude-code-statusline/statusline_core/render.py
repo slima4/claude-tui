@@ -1,9 +1,9 @@
 """Line composition — builds statusline line parts from DisplayState."""
 
-from .api_clients import format_usage_session, format_usage_weekly
+from .api_clients import format_usage_scoped, format_usage_session, format_usage_weekly
 from .constants import BOLD, CYAN, GRAY, GREEN, MAGENTA, ORANGE, RED, RESET, WHITE, YELLOW
 from .formatters import chip, format_file_edits, format_tool_trail, threshold_color, turns_left_from_prediction, wrap_line_parts
-from .settings import is_visible
+from .settings import get_setting, is_visible
 
 from claude_tui_components.utils import get_terminal_cols
 from claude_tui_components.widgets import build_progress_bar, build_sparkline  # re-exported for tests
@@ -112,13 +112,29 @@ def build_line2_parts(ds):
     return parts
 
 
+def _scoped_visible():
+    """The model-scoped plan bars. A config saved before they existed has no
+    entry for them: they then follow the weekly bar, so hiding plan bars
+    keeps hiding them."""
+    explicit = get_setting("custom", "line3", "usage_scoped", default=None)
+    if explicit is not None:
+        return explicit
+    return is_visible("line3", "usage_weekly")
+
+
 def build_line3_parts(ds):
     """Build line 3 parts from DisplayState."""
     lines = []
+    bars = []
     if is_visible("line3", "usage_weekly"):
         weekly_str = format_usage_weekly(ds.usage, length=ds.bar_length)
         if weekly_str:
-            lines.append(weekly_str)
+            bars.append(weekly_str)
+    if _scoped_visible():
+        bars.extend(format_usage_scoped(ds.usage, length=ds.bar_length))
+    if bars:
+        # The weekly bar and the model-scoped ones share a line.
+        lines.append(f" {GRAY}⋮{RESET} ".join(bars))
     wrapped = wrap_line_parts(
         format_tool_trail(ds.metrics.get("recent_tools")),
         format_file_edits(ds.metrics.get("current_turn_file_edits")),
@@ -145,5 +161,7 @@ def build_compact_line(ds):
             parts.append(session)
         if weekly:
             parts.append(weekly)
+        if _scoped_visible():
+            parts.extend(format_usage_scoped(ds.usage, length=ds.bar_length))
     sep = f" {GRAY}⋮{RESET} "
     return sep.join(parts) if parts else ""

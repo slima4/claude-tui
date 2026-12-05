@@ -130,7 +130,8 @@ def _render_header_body(r, idle_secs, just_updated, term_width):
     ctx_limit = r.get("context_limit", DEFAULT_CONTEXT_LIMIT)
     ctx_used = r["last_context"]
     ratio = ctx_used / ctx_limit if ctx_used > 0 else 0
-    compact_ratio = compaction_ceiling(ctx_limit) / ctx_limit if ctx_limit > 0 else 0.83
+    project_dir = r.get("project_dir") or None
+    compact_ratio = compaction_ceiling(ctx_limit, project_dir) / ctx_limit if ctx_limit > 0 else 0.83
     duration = format_duration_live(r["start_time"])
     w = min(term_width - 2, 120)  # content width, cap at 120
     bar_width = max(20, min(w - 30, 50))
@@ -139,7 +140,7 @@ def _render_header_body(r, idle_secs, just_updated, term_width):
     sparkline = build_sparkline(r["context_history"], spark_width)
 
     # Compaction prediction — fixed buffer model: triggers when remaining < COMPACT_BUFFER
-    compact_ceiling = compaction_ceiling(ctx_limit)
+    compact_ceiling = compaction_ceiling(ctx_limit, project_dir)
     turns_left = "—"
     if r["turns_since_compact"] >= 2 and ratio > 0 and ratio < 1.0:
         remaining = compact_ceiling - ctx_used

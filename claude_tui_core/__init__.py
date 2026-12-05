@@ -18,16 +18,19 @@ from .models import (
     get_model_pricing_fuzzy,
     split_cache_creation,
     uncounted_usage,
+    ResponseCounter,
     cache_write_cost,
 )
 from .context_window import (
     compaction_ceiling,
+    compaction_pre_tokens,
     get_auto_compact_window,
     widen_for_overshoot,
     window_from_used_percentage,
 )
 from .settings import load_settings, get_setting, reset_settings_cache
 from .network import (
+    cached_scoped_limits,
     fetch_api_status,
     fetch_usage,
 )
@@ -39,6 +42,7 @@ from .formatting import (
 )
 
 __all__ = [
+    "ResponseCounter",
     "MODEL_PRICING",
     "MODEL_CONTEXT_WINDOW",
     "DEFAULT_CONTEXT_LIMIT",
@@ -46,6 +50,7 @@ __all__ = [
     "get_context_limit",
     "get_default_auto_compact_window",
     "compaction_ceiling",
+    "compaction_pre_tokens",
     "get_auto_compact_window",
     "widen_for_overshoot",
     "window_from_used_percentage",
@@ -63,4 +68,5 @@ __all__ = [
     "format_usage_session",
     "format_usage_weekly",
     "format_usage_scoped",
+    "cached_scoped_limits",
 ]
