@@ -217,7 +217,7 @@ class TestTranscriptParsing(unittest.TestCase):
         limit = {"kind": "weekly_scoped", "percent": 92, "resets_at": "2099-01-01T00:00:00Z",
                  "scope": {"model": {"id": "claude-fable-5-2", "display_name": "Fable"}}}
         usage = {"seven_day": {"utilization": 48, "resets_at": "2099-01-01T00:00:00Z"}, "limits": [limit]}
-        ds = mock.Mock(usage=usage, bar_length=20, metrics={"recent_tools": [], "current_turn_file_edits": {}})
+        ds = mock.Mock(usage=usage, bar_length=20, width=0, metrics={"recent_tools": [], "current_turn_file_edits": {}})
         plain = re.sub(r"\x1b\[[0-9;]*m", "", render.build_line3_parts(ds)[0])
         self.assertIn("W 48%", plain)
         self.assertIn("F 92%", plain)
@@ -240,6 +240,68 @@ class TestTranscriptParsing(unittest.TestCase):
         self.assertFalse(visible_with({"line3": {"usage_weekly": False}}))
         self.assertTrue(visible_with({"line3": {"usage_weekly": False, "usage_scoped": True}}))
         self.assertFalse(visible_with({"line3": {"usage_scoped": False}}))
+
+    def _plan_ds(self, width):
+        from statusline_core.display_state import DisplayState
+        reset = "2099-01-01T00:00:00Z"
+        usage = {
+            "five_hour": {"utilization": 34, "resets_at": reset},
+            "seven_day": {"utilization": 71, "resets_at": reset},
+            "limits": [{"kind": "weekly_scoped", "group": "weekly", "percent": 88, "resets_at": reset,
+                        "scope": {"model": {"display_name": "Fable"}}}],
+        }
+        return DisplayState(model="Fable 5.2", bar="C 42%", tokens_str="168.0k", limit_str="400.0k",
+                            usage=usage, bar_length=16, width=width,
+                            metrics={"recent_tools": [], "current_turn_file_edits": {}})
+
+    def _visible(self, text):
+        return re.sub(r"\x1b\[[0-9;]*m", "", text)
+
+    def test_compact_line_fits_its_width(self):
+        with mock.patch.object(render, "is_visible", lambda line, comp: True), \
+                mock.patch.object(render, "_scoped_visible", lambda: True):
+            wide = self._visible(render.build_compact_line(self._plan_ds(0)))
+            self.assertIn("S 34%", wide)
+            self.assertIn("Fable weekly", wide)
+            for width in (180, 140, 110, 90, 60):
+                line = self._visible(render.build_compact_line(self._plan_ds(width)))
+                self.assertLessEqual(1 + len(line), width, (width, line))
+            line_at = lambda width: self._visible(render.build_compact_line(self._plan_ds(width)))
+            bars = lambda line: [label for label in ("S 34%", "W 71%", "F 88%") if label in line]
+            # Short of room the plan bars shrink first, all still named ...
+            full = 1 + len(wide)
+            shrunk = line_at(full - 1)
+            self.assertEqual(bars(shrunk), ["S 34%", "W 71%", "F 88%"])
+            self.assertIn("Fable weekly", shrunk)
+            self.assertLess(len(shrunk), len(wide))
+            # ... then the scoped limit loses its name ...
+            unnamed = line_at(1 + len(shrunk) - 1)
+            self.assertEqual(bars(unnamed), ["S 34%", "W 71%", "F 88%"])
+            self.assertNotIn("Fable weekly", unnamed)
+            # ... then the bars furthest from their limits go: S, then W.
+            self.assertEqual(bars(line_at(1 + len(unnamed) - 1)), ["W 71%", "F 88%"])
+            self.assertEqual(bars(line_at(80)), ["F 88%"])
+
+    def test_weekly_and_scoped_split_when_narrow(self):
+        with mock.patch.object(render, "is_visible", lambda line, comp: True), \
+                mock.patch.object(render, "_scoped_visible", lambda: True):
+            one = render.build_line3_parts(self._plan_ds(150))
+            two = render.build_line3_parts(self._plan_ds(60))
+        self.assertIn("F 88%", self._visible(one[0]))
+        self.assertIn("W 71%", self._visible(two[0]))
+        self.assertNotIn("F 88%", self._visible(two[0]))
+        self.assertIn("F 88%", self._visible(two[1]))
+
+    def test_full_mode_drops_whole_parts_beside_the_widget(self):
+        import contextlib, io
+        from statusline_core import output
+        widget = lambda frame, ratio: ["1234567"] * 3
+        out = io.StringIO()
+        with mock.patch.object(output, "load_widget", lambda *a: widget), contextlib.redirect_stdout(out):
+            output.render_full(["A" * 30, "B" * 30], ["C" * 10], [], 0.4, {"tool_calls": 0}, 70, "")
+        line1 = self._visible(out.getvalue().splitlines()[0])
+        # 8 widget columns + " " + 30 + " ⋮ " + 30 = 72 > 70: B goes whole.
+        self.assertEqual(line1, " 1234567 " + "A" * 30)
 
     def test_compaction_tick_follows_the_percentage_override(self):
         with mock.patch.dict(os.environ, {"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50"}):

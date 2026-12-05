@@ -23,8 +23,11 @@ def render_full(line1_parts, line2_parts, line3_lines, ratio, metrics, term_cols
     widget_fn = load_widget(script_dir, widget_name)
     sep = f" {GRAY}⋮{RESET} "
 
-    line1_fitted = fit_parts(line1_parts, term_cols_padded)
-    line2_fitted = fit_parts(line2_parts, term_cols_padded)
+    # The widget column takes 8 columns ahead of each line ("" + 7-column
+    # widget); fit to what is left so a part is dropped whole, not cut.
+    avail = term_cols_padded - 8 if widget_fn else term_cols_padded
+    line1_fitted = fit_parts(line1_parts, avail)
+    line2_fitted = fit_parts(line2_parts, avail)
 
     line1_str = f" {sep.join(line1_fitted)}" if line1_fitted else ""
     line2_str = f" {sep.join(line2_fitted)}" if line2_fitted else ""

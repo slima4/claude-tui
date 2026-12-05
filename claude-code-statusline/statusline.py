@@ -87,6 +87,7 @@ def main():
             usage = {**usage, "limits": limits}
 
     ds = DisplayState(
+        width=term_cols_padded,
         model=basic["model"],
         session_id=basic["session_id"],
         cwd=basic["cwd"],

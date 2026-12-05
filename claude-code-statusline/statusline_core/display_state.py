@@ -33,3 +33,4 @@ class DisplayState:
 
     # Layout
     bar_length: int = 20
+    width: int = 0  # columns the lines may use; 0 = unknown, no fitting

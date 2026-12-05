@@ -391,6 +391,17 @@ class TestNetwork(unittest.TestCase):
         self.assertIn("S", res)
         self.assertIn("50%", res)
 
+    def test_scoped_bars_without_their_names(self):
+        from claude_tui_core.formatting import format_usage_scoped, format_usage_scoped_items
+        usage = {"limits": [{"group": "weekly", "percent": 88, "resets_at": "2099-01-01T00:00:00Z",
+                             "scope": {"model": {"display_name": "Fable"}}}]}
+        strip = lambda s: re.sub(r"\x1b\[[0-9;]*m", "", s)
+        self.assertIn("Fable weekly", strip(format_usage_scoped(usage)[0]))
+        short = strip(format_usage_scoped(usage, named=False)[0])
+        self.assertIn("F 88%", short)
+        self.assertNotIn("Fable", short)
+        self.assertEqual(format_usage_scoped_items(usage)[0][0], 88)
+
     def test_cached_scoped_limits_only_while_fresh(self):
         from claude_tui_core import network
         limits = [{"kind": "weekly_scoped", "percent": 92,
