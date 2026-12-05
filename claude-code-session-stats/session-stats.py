@@ -35,7 +35,7 @@ from pathlib import Path
 # Pricing per million tokens
 from claude_tui_core.models import (
     MODEL_PRICING,
-    uncounted_usage,
+    ResponseCounter,
     cache_write_cost,
 )
 from claude_tui_components.utils import format_tokens
@@ -148,7 +148,7 @@ def parse_session(transcript_path):
         return report
 
     subagents = set()
-    counted_usage = {}  # response ID -> usage already added to the totals
+    counter = ResponseCounter()  # each response counted once, not once per line
 
     for line in lines:
         line = line.strip()
@@ -196,9 +196,7 @@ def parse_session(transcript_path):
             msg = obj["message"]
 
             if msg.get("usage"):
-                # Count a response once, not once per content-block line.
-                msg_id = msg.get("id")
-                if not msg_id or msg_id not in counted_usage:
+                if counter.new_response(msg):
                     report["assistant_messages"] += 1
                 usage = msg["usage"]
                 input_t = usage.get("input_tokens") or 0
@@ -208,7 +206,7 @@ def parse_session(transcript_path):
 
                 # One transcript line per content block, each repeating the
                 # response's usage: add a response to the totals once.
-                new = uncounted_usage(counted_usage, msg)
+                new = counter.add_usage(msg)
                 report["tokens"]["input_total"] += new["input_tokens"]
                 report["tokens"]["cache_read_total"] += new["cache_read_input_tokens"]
                 report["tokens"]["cache_creation_total"] += new["cache_creation_input_tokens"]

@@ -260,6 +260,21 @@ class TestContextWindow(unittest.TestCase):
                 write(local, {"env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "250k"}})
                 self.assertEqual(get("claude-fable-5-2", project_dir=project), 250_000)
 
+    def test_response_counter(self):
+        from claude_tui_core.models import ResponseCounter
+        counter = ResponseCounter()
+        usage = {"input_tokens": 1, "cache_read_input_tokens": 100, "output_tokens": 10}
+        line = {"id": "msg_1", "usage": usage}
+        self.assertTrue(counter.new_response(line))
+        self.assertFalse(counter.new_response(line))
+        self.assertTrue(counter.new_thinking(line))
+        self.assertFalse(counter.new_thinking(line))
+        self.assertEqual(counter.add_usage(line)["cache_read_input_tokens"], 100)
+        self.assertEqual(counter.add_usage(line)["cache_read_input_tokens"], 0)  # repeat line
+        # Lines without an id each stand for a response.
+        self.assertTrue(counter.new_response({}))
+        self.assertTrue(counter.new_response({}))
+
     def test_compaction_pre_tokens(self):
         pre = context_window.compaction_pre_tokens
         self.assertEqual(pre({"type": "system", "subtype": "compact_boundary",

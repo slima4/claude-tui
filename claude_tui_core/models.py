@@ -327,3 +327,43 @@ def get_model_pricing_fuzzy(model_id: str) -> dict:
             return MODEL_PRICING[canonical]
 
     return MODEL_PRICING[DEFAULT_MODEL_PRICING_KEY]
+
+
+class ResponseCounter:
+    """Per-response bookkeeping shared by the transcript parsers.
+
+    Claude Code writes one transcript line per content block, each carrying
+    the response's message.id and repeating its whole usage. Counting lines
+    counts a response two or three times, so every parser asks this instead:
+    whether a line starts a response, whether it is the first sign of the
+    response's thinking, and what usage it adds to the totals. A line without
+    an id stands for a response of its own.
+    """
+
+    def __init__(self):
+        self.counted_usage = {}  # response ID -> usage already in the totals
+        self._responses = set()
+        self._thinking = set()
+
+    def new_response(self, message: dict) -> bool:
+        """True for the first line of a response."""
+        return self._first(self._responses, message)
+
+    def new_thinking(self, message: dict) -> bool:
+        """True the first time a response is seen to think (call it only for
+        a line that holds a thinking block)."""
+        return self._first(self._thinking, message)
+
+    def add_usage(self, message: dict) -> dict:
+        """The part of this line's usage not yet in the totals (uncounted_usage)."""
+        return uncounted_usage(self.counted_usage, message)
+
+    @staticmethod
+    def _first(seen: set, message: dict) -> bool:
+        msg_id = message.get("id") if isinstance(message, dict) else None
+        if not msg_id:
+            return True
+        if msg_id in seen:
+            return False
+        seen.add(msg_id)
+        return True

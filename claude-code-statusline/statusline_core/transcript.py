@@ -13,7 +13,7 @@ from .constants import (
     window_from_used_percentage,
 )
 from .debug import debug_log
-from claude_tui_core.models import uncounted_usage
+from claude_tui_core.models import ResponseCounter
 from claude_tui_core.context_window import compaction_pre_tokens
 
 
@@ -174,7 +174,7 @@ def _update_usage_metrics(obj, result, seen):
     if ctx_snapshot == 0:
         # A synthetic message (an error, an interrupted request): no context size.
         return
-    new = uncounted_usage(seen["counted"], msg)
+    new = seen["counter"].add_usage(msg)
     result["input_tokens_total"] += new["input_tokens"]
     result["cache_read_tokens_total"] += new["cache_read_input_tokens"]
     result["cache_creation_tokens_total"] += new["cache_creation_input_tokens"]
@@ -258,7 +258,6 @@ def _record_tool_use(block, result, active_subagents):
 def _update_tool_activity(obj, result, active_subagents, seen):
     if obj.get("type") != "assistant" or "message" not in obj:
         return
-    msg_id = obj["message"].get("id")
     content = obj["message"].get("content", [])
     has_thinking = False
     if isinstance(content, list):
@@ -270,10 +269,8 @@ def _update_tool_activity(obj, result, active_subagents, seen):
             if block.get("type") == "tool_use":
                 _record_tool_use(block, result, active_subagents)
     # Count a response once, however many lines its thinking spans.
-    if has_thinking and not (msg_id and msg_id in seen["thinking"]):
+    if has_thinking and seen["counter"].new_thinking(obj["message"]):
         result["thinking_count"] += 1
-        if msg_id:
-            seen["thinking"].add(msg_id)
 
 
 def _update_tool_errors(obj, result):
@@ -306,7 +303,7 @@ def parse_transcript(transcript_path, context_limit=None, model_context_limit=No
         return result
 
     active_subagents = set()
-    seen = {"counted": {}, "history_at": {}, "thinking": set()}
+    seen = {"counter": ResponseCounter(), "history_at": {}}
     for obj in _iter_json_objects(lines):
         _update_turn_state(obj, result)
         _update_usage_metrics(obj, result, seen)

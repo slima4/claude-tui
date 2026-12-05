@@ -18,6 +18,7 @@ from .models import (
     get_model_pricing_fuzzy,
     split_cache_creation,
     uncounted_usage,
+    ResponseCounter,
     cache_write_cost,
 )
 from .context_window import (
@@ -41,6 +42,7 @@ from .formatting import (
 )
 
 __all__ = [
+    "ResponseCounter",
     "MODEL_PRICING",
     "MODEL_CONTEXT_WINDOW",
     "DEFAULT_CONTEXT_LIMIT",

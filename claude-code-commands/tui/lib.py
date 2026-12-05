@@ -22,7 +22,7 @@ from claude_tui_core.models import (
     DEFAULT_CONTEXT_LIMIT,
     get_context_limit,
     split_cache_creation,
-    uncounted_usage,
+    ResponseCounter,
     cache_write_cost,
 )
 from claude_tui_core.context_window import (
@@ -455,13 +455,11 @@ def parse_transcript(path: str) -> dict[str, Any]:
     data = create_empty_result(path)
 
     lines = read_transcript_lines(path)
-    counted_usage: dict = {}  # response ID -> usage already added to the totals
+    counter = ResponseCounter()  # each response counted once, not once per line
     segment_peak = 0  # largest context seen since the last compaction
     # response ID -> where its snapshot sits in per_response / context_sizes
     snapshot_at: dict = {}
-    seen_responses: set = set()  # response IDs already counted
     session_cwd = ""  # project the session ran in, for its project settings
-    thinking_responses: set = set()  # response IDs already counted as thinking
 
     for line in lines:
         obj = parse_json_line(line)
@@ -494,22 +492,18 @@ def parse_transcript(path: str) -> dict[str, Any]:
             # repeating its usage. Counts, totals and the per-response list
             # take a response once; a repeat only confirms the context size.
             msg_id = msg.get("id")
-            if not msg_id or msg_id not in seen_responses:
+            if counter.new_response(msg):
                 data["responses"] += 1
-                if msg_id:
-                    seen_responses.add(msg_id)
 
             tool_data = calc_tool_uses(content)
-            if tool_data["has_thinking"] and msg_id:
-                if msg_id in thinking_responses:
-                    tool_data["has_thinking"] = False
-                thinking_responses.add(msg_id)
+            if tool_data["has_thinking"] and not counter.new_thinking(msg):
+                tool_data["has_thinking"] = False
             data = merge_tool_uses(data, tool_data)
             data["subagents"] = data.get("subagents", set()) | tool_data["subagent_ids"]
 
             usage_data = calc_usage(usage)
             if usage_data:
-                new = uncounted_usage(counted_usage, msg)
+                new = counter.add_usage(msg)
                 data = merge_usage(data, {
                     "input": new["input_tokens"],
                     "cache_read": new["cache_read_input_tokens"],
