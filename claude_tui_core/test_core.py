@@ -232,6 +232,42 @@ class TestContextWindow(unittest.TestCase):
         self.assertEqual(widen(400_000, 1_000_000, 613_000), 1_000_000)
         self.assertEqual(widen(200_000, 200_000, 999_000), 200_000)
 
+    def test_project_settings_come_before_the_users(self):
+        def write(path, data):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                json.dump(data, f)
+        with tempfile.TemporaryDirectory() as user, tempfile.TemporaryDirectory() as project:
+            write(os.path.join(user, "settings.json"), {"autoCompactWindow": 300_000})
+            shared = os.path.join(project, ".claude", "settings.json")
+            local = os.path.join(project, ".claude", "settings.local.json")
+            with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": user}):
+                os.environ.pop("CLAUDE_CODE_AUTO_COMPACT_WINDOW", None)
+                get = context_window.get_auto_compact_window
+                self.assertEqual(get("claude-fable-5-2"), 300_000)
+                self.assertEqual(get("claude-fable-5-2", project_dir=project), 300_000)
+                write(shared, {"autoCompactWindow": 500_000})
+                self.assertEqual(get("claude-fable-5-2", project_dir=project), 500_000)
+                write(local, {"autoCompactWindow": 600_000})
+                self.assertEqual(get("claude-fable-5-2", project_dir=project), 600_000)
+                # Without the project, only the user's file counts.
+                self.assertEqual(get("claude-fable-5-2"), 300_000)
+                # A per-model entry anywhere comes before any top-level value.
+                write(os.path.join(user, "settings.json"),
+                      {"modelSettings": {"claude-fable-5-2": {"autoCompactWindow": 700_000}}})
+                self.assertEqual(get("claude-fable-5-2", project_dir=project), 700_000)
+                # The env block of a project file counts as well.
+                write(local, {"env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "250k"}})
+                self.assertEqual(get("claude-fable-5-2", project_dir=project), 250_000)
+
+    def test_compaction_pre_tokens(self):
+        pre = context_window.compaction_pre_tokens
+        self.assertEqual(pre({"type": "system", "subtype": "compact_boundary",
+                              "compactMetadata": {"trigger": "auto", "preTokens": 372140}}), 372140)
+        for entry in ({"type": "summary"}, {"compactMetadata": {"preTokens": 0}},
+                      {"compactMetadata": {"preTokens": "x"}}, {"compactMetadata": None}):
+            self.assertIsNone(pre(entry))
+
     def test_compaction_ceiling(self):
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", None)

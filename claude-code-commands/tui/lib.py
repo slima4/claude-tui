@@ -27,6 +27,7 @@ from claude_tui_core.models import (
 )
 from claude_tui_core.context_window import (
     compaction_ceiling,
+    compaction_pre_tokens,
     get_auto_compact_window,
     widen_for_overshoot,
 )
@@ -459,6 +460,7 @@ def parse_transcript(path: str) -> dict[str, Any]:
     # response ID -> where its snapshot sits in per_response / context_sizes
     snapshot_at: dict = {}
     seen_responses: set = set()  # response IDs already counted
+    session_cwd = ""  # project the session ran in, for its project settings
     thinking_responses: set = set()  # response IDs already counted as thinking
 
     for line in lines:
@@ -466,6 +468,8 @@ def parse_transcript(path: str) -> dict[str, Any]:
         if obj is None:
             continue
 
+        if not session_cwd and isinstance(obj.get("cwd"), str):
+            session_cwd = obj["cwd"]
         ts = obj.get("timestamp")
         timestamps = update_timestamps(ts)
         data = merge_timestamps(data, timestamps)
@@ -541,7 +545,7 @@ def parse_transcript(path: str) -> dict[str, Any]:
 
         if is_compaction_event(obj):
             compaction = calc_compaction(
-                data.get("last_context", 0),
+                compaction_pre_tokens(obj) or data.get("last_context", 0),
                 data["turns"],
                 ts,
                 data["turns_since_compact"],
@@ -557,7 +561,7 @@ def parse_transcript(path: str) -> dict[str, Any]:
     # window; that is decided per segment, so one oversized segment long ago
     # does not change what the current one is measured against.
     model_limit = get_context_limit(data["model"])
-    window = get_auto_compact_window(data["model"], model_limit)
+    window = get_auto_compact_window(data["model"], model_limit, session_cwd or None)
     snapshot_limit = None  # window of the last finished segment that had a response
     for evt in data["compact_events"]:
         peak = evt.pop("segment_peak", 0)

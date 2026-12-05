@@ -22,6 +22,7 @@ from .models import (
 )
 from .context_window import (
     compaction_ceiling,
+    compaction_pre_tokens,
     get_auto_compact_window,
     widen_for_overshoot,
     window_from_used_percentage,
@@ -46,6 +47,7 @@ __all__ = [
     "get_context_limit",
     "get_default_auto_compact_window",
     "compaction_ceiling",
+    "compaction_pre_tokens",
     "get_auto_compact_window",
     "widen_for_overshoot",
     "window_from_used_percentage",

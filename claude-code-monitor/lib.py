@@ -17,7 +17,11 @@ from claude_tui_core.models import (
     uncounted_usage,
     cache_write_cost,
 )
-from claude_tui_core.context_window import get_auto_compact_window, widen_for_overshoot
+from claude_tui_core.context_window import (
+    compaction_pre_tokens,
+    get_auto_compact_window,
+    widen_for_overshoot,
+)
 CONTEXT_LIMIT = DEFAULT_CONTEXT_LIMIT  # backward compat
 from claude_tui_core.settings import (
     load_settings, 
@@ -147,6 +151,7 @@ def parse_transcript(path):
     seen_responses = set()  # response IDs already counted
     thinking_responses = set()  # response IDs already counted as thinking
     response_at = {}  # response ID -> (per_response index, context_history index or None)
+    session_cwd = ""  # project the session ran in, for its project settings
     subagents = set()
     agent_labels = {}  # tool_use_id -> description
     current_turn = 0
@@ -167,11 +172,13 @@ def parse_transcript(path):
             if r["start_time"] is None:
                 r["start_time"] = ts
             r["end_time"] = ts
+        if not session_cwd and isinstance(obj.get("cwd"), str):
+            session_cwd = obj["cwd"]
         if not r["model"] and etype == "assistant" and "message" in obj:
             r["model"] = obj["message"].get("model", "")
             if r["model"]:
                 model_limit = get_context_limit(r["model"])
-                window = get_auto_compact_window(r["model"], model_limit)
+                window = get_auto_compact_window(r["model"], model_limit, session_cwd or None)
 
         # User turns
         if etype == "user" and not obj.get("isMeta"):
@@ -445,7 +452,7 @@ def parse_transcript(path):
             r["event_log"].append((ts, f"⚡ compaction #{r['compact_count']}"))
             r["compact_events"].append({
                 "turn": current_turn,
-                "context_before": last_context,
+                "context_before": compaction_pre_tokens(obj) or last_context,
                 "limit": segment_limit,
                 "turns_since_last": r["turns_since_compact"],
             })

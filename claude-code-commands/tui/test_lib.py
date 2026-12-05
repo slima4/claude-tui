@@ -586,6 +586,22 @@ class TestReports(unittest.TestCase):
         self.assertEqual(len(r["per_response"]), 1)
         self.assertEqual(r["context_sizes"], [120_000])
 
+    def test_compaction_uses_the_recorded_pre_tokens(self):
+        import json
+        response = json.dumps({"type": "assistant", "timestamp": "2026-01-01T10:00:01Z", "cwd": "/nowhere", "message": {
+            "id": "msg_1", "model": "claude-fable-5-2", "content": [],
+            "usage": {"input_tokens": 0, "cache_read_input_tokens": 355_000, "output_tokens": 0}}})
+        boundary = json.dumps({"type": "system", "subtype": "compact_boundary",
+                               "compactMetadata": {"preTokens": 372_140}})
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False) as f:
+            f.write(response + "\n" + boundary + "\n")
+            path = f.name
+        try:
+            r = parse_transcript(path)
+        finally:
+            os.unlink(path)
+        self.assertEqual(r["compact_events"][0]["context_before"], 372_140)
+
     def test_synthetic_zero_usage_keeps_the_context_size(self):
         import json
         real = json.dumps({"type": "assistant", "timestamp": "2026-01-01T10:00:01Z", "message": {

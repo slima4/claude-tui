@@ -14,6 +14,7 @@ from .constants import (
 )
 from .debug import debug_log
 from claude_tui_core.models import uncounted_usage
+from claude_tui_core.context_window import compaction_pre_tokens
 
 
 class InputData(TypedDict):
@@ -71,7 +72,9 @@ def parse_input_data(data: dict) -> InputData:
     # default on 1M models. Claude Code doesn't send its size, but
     # used_percentage is measured against it, which settles whether this
     # session is on the expected window, the full one, or a custom size.
-    expected = get_auto_compact_window(model_id, model_limit)
+    workspace = data.get("workspace") or {}
+    project_dir = workspace.get("project_dir") or workspace.get("current_dir") or data.get("cwd")
+    expected = get_auto_compact_window(model_id, model_limit, project_dir)
     window = window_from_used_percentage(tokens, used_percentage, expected, model_limit)
     return {
         "model": model.get("display_name", "unknown"),
@@ -209,7 +212,7 @@ def _apply_compaction_state(obj, result, segment_window, model_limit):
         return
     result["compact_count"] += 1
     result["context_history"].append(None)
-    result["_ctx_before_compact"] = result["_pre_compact_ctx"]
+    result["_ctx_before_compact"] = compaction_pre_tokens(obj) or result["_pre_compact_ctx"]
     # Budget of the segment that just ended: the window it was expected to
     # compact in, or the model's full window when it clearly ran past that.
     result["_segment_limit"] = widen_for_overshoot(segment_window, model_limit, result["_segment_peak"])

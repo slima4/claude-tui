@@ -117,13 +117,14 @@ Claude Code hooks for automatic in-session context. Three hook scripts:
 - A model's context window (1M on current models) is only the upper bound. Claude Code compacts at its **auto-compact window**, 400K by default on those models (`MODEL_AUTO_COMPACT_WINDOW` in `models.py`), so with the fixed 33k buffer compaction lands near 367K
 - `get_auto_compact_window(model_id)` follows Claude Code's precedence: `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (environment, then the `env` block of `~/.claude/settings.json`), then `modelSettings.<model>.autoCompactWindow`, then top-level `autoCompactWindow`, then the model default; never more than the model's window
 - `compaction_ceiling(window)` is where a session in that window compacts: the window less `COMPACT_BUFFER`, earlier when `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` asks for it. The statusline, monitor and slash-command predictions all count turns left to it, not to the window
-- Only user settings are visible: a window set for one launch, or in project/managed settings, is not. The statusline recovers it from stdin `used_percentage`; transcript-based tools fall back to the model's window when a segment overshoots by more than 25%
+- Project settings (`.claude/settings.local.json`, then `.claude/settings.json`) are read ahead of the user's when the project is known: the statusline takes it from stdin `workspace`, the monitor and slash commands from the transcript's `cwd`. Managed settings and a window set for one launch are not visible; the statusline recovers those from stdin `used_percentage`, and transcript-based tools fall back to the model's window when a segment overshoots by more than 25%
 - Tests set `CLAUDE_CONFIG_DIR` to an empty directory so they don't read the developer's own Claude Code settings
 
 ### Pricing and Token Totals (`claude_tui_core/models.py`)
 
 - `MODEL_PRICING` is matched by substring, first match wins: keep a specific key (`claude-fable-5-2`) above the family key it contains (`claude-fable-5`)
 - Cache writes are priced by TTL: `usage.cache_creation` splits them into 5-minute (1.25x input, the `cache_write` rate) and 1-hour (2x input) tokens. Claude Code writes to the 1-hour cache. Use `split_cache_creation()` + `cache_write_cost()`; totals carry the 1-hour share as `cache_creation_1h`
+- A `compact_boundary` marker records the exact context size before compaction (`compactMetadata.preTokens`); `compaction_pre_tokens()` reads it, and the parsers fall back to the last response's snapshot when it is missing
 - Claude Code writes one transcript line per content block, each repeating the whole response's `usage`. Sum usage through `uncounted_usage()` (keyed by `message.id`) or every response is counted two or three times. Count responses, responses with thinking, and sparkline bars by `message.id` for the same reason. Context size is a snapshot of the latest line and needs no such care, except that a synthetic assistant line (an error or interrupted request, model `<synthetic>`) carries all-zero usage and is not a snapshot
 
 ### Claude Status Page Integration (`claude_tui_core/network.py`)
