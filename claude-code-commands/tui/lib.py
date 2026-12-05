@@ -12,8 +12,12 @@ from claude_tui_core.models import (
     MODEL_PRICING,
     MODEL_CONTEXT_WINDOW,
     DEFAULT_CONTEXT_LIMIT,
-    get_context_limit
+    get_context_limit,
+    split_cache_creation,
+    uncounted_usage,
+    cache_write_cost,
 )
+from claude_tui_core.context_window import get_auto_compact_window, widen_for_overshoot
 from claude_tui_components.utils import format_tokens
 
 
@@ -51,6 +55,7 @@ def create_empty_result(path: str) -> dict[str, Any]:
             "input": 0,
             "cache_read": 0,
             "cache_creation": 0,
+            "cache_creation_1h": 0,  # share of cache_creation written to the 1-hour cache
             "output": 0,
         },
         "context_history": [],
@@ -309,6 +314,7 @@ def calc_usage(usage: Any) -> Optional[dict[str, int]]:
         "input": inp_t,
         "cache_read": cache_r,
         "cache_creation": cache_c,
+        "cache_creation_1h": split_cache_creation(usage)[1],
         "output": out_t,
         "total": inp_t + cache_r + cache_c + out_t,
     }
@@ -324,6 +330,9 @@ def merge_usage(
     data["tokens"]["input"] += usage["input"]
     data["tokens"]["cache_read"] += usage["cache_read"]
     data["tokens"]["cache_creation"] += usage["cache_creation"]
+    data["tokens"]["cache_creation_1h"] = (
+        data["tokens"].get("cache_creation_1h", 0) + usage.get("cache_creation_1h", 0)
+    )
     data["tokens"]["output"] += usage["output"]
 
     return data
@@ -412,6 +421,8 @@ def parse_transcript(path: str) -> dict[str, Any]:
     data = create_empty_result(path)
 
     lines = read_transcript_lines(path)
+    counted_usage: dict = {}  # response ID -> usage already added to the totals
+    segment_peak = 0  # largest context seen since the last compaction
 
     for line in lines:
         obj = parse_json_line(line)
@@ -444,14 +455,19 @@ def parse_transcript(path: str) -> dict[str, Any]:
             data = merge_tool_uses(data, tool_data)
             data["subagents"] = data.get("subagents", set()) | tool_data["subagent_ids"]
 
+            # A response spans one transcript line per content block, each
+            # repeating its usage. Totals and the per-response list take a
+            # response once; a repeat only confirms the current context size.
+            repeat = bool(msg.get("id")) and msg["id"] in counted_usage
             usage_data = calc_usage(usage)
-            data = merge_usage(data, usage_data)
-
             if usage_data:
+                data = merge_usage(data, calc_usage(uncounted_usage(counted_usage, msg)))
                 ctx_data = calc_response_context(usage_data, data["turns"], ts)
-                data = merge_response_context(data, ctx_data)
+                if not repeat:
+                    data = merge_response_context(data, ctx_data)
                 if ctx_data is not None:
                     data["last_context"] = ctx_data["ctx"]
+                    segment_peak = max(segment_peak, ctx_data["ctx"])
             else:
                 data["last_context"] = 0
 
@@ -462,11 +478,22 @@ def parse_transcript(path: str) -> dict[str, Any]:
                 ts,
                 data["turns_since_compact"],
             )
+            compaction["segment_peak"] = segment_peak
+            segment_peak = 0
             data = merge_compaction(data, compaction)
 
     data["subagent_count"] = len(data.get("subagents", set()))
-    data["context_limit"] = get_context_limit(data["model"])
     data["last_context"] = data.get("last_context", 0)
+    # Measure against the window the session compacts in (400K by default on
+    # 1M models). A segment that clearly ran past it was on the model's full
+    # window; that is decided per segment, so one oversized segment long ago
+    # does not change what the current one is measured against.
+    model_limit = get_context_limit(data["model"])
+    window = get_auto_compact_window(data["model"], model_limit)
+    for evt in data["compact_events"]:
+        evt["limit"] = widen_for_overshoot(window, model_limit, evt.pop("segment_peak", 0))
+    data["model_context_limit"] = model_limit
+    data["context_limit"] = widen_for_overshoot(window, model_limit, segment_peak)
     data.pop("subagents", None)
     data.pop("current_turn", None)
 
@@ -488,10 +515,8 @@ def calc_cost(
     """Calculate costs from token counts and pricing."""
     c_input = tokens["input"] * pricing["input"] / 1_000_000
     c_cache_read = tokens["cache_read"] * pricing["cache_read"] / 1_000_000
-    c_cache_write = (
-        tokens.get("cache_creation", 0)
-        * pricing.get("cache_write", pricing["input"] * 1.25)
-        / 1_000_000
+    c_cache_write = cache_write_cost(
+        tokens.get("cache_creation", 0), tokens.get("cache_creation_1h", 0), pricing
     )
     c_output = tokens["output"] * pricing["output"] / 1_000_000
     return {

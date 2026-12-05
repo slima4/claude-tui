@@ -5,7 +5,7 @@ import sys
 import os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lib import (parse_transcript, get_pricing, calc_cost, format_duration,
-                 format_tokens, get_transcript_path, get_context_limit)
+                 format_tokens, get_transcript_path)
 
 
 def main():
@@ -15,7 +15,7 @@ def main():
         sys.exit(1)
 
     r = parse_transcript(path)
-    ctx_limit = get_context_limit(r["model"])
+    ctx_limit = r["context_limit"]
     pricing = get_pricing(r["model"])
     cost = calc_cost(r["tokens"], pricing)
     duration = format_duration(r["start_time"], r["end_time"])

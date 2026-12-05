@@ -93,14 +93,19 @@ def _format_usage_bar(usage_data, key, pct_label, length=20):
     """Format a usage window as a progress bar line."""
     from claude_tui_components.lines import build_bar_line
 
-    if not usage_data:
+    if not isinstance(usage_data, dict):
         return ""
-    window = usage_data.get(key, {})
-    pct = window.get("utilization", 0)
-    if pct is None:
+    # A window can be missing or null: weekly-only plans report `five_hour`
+    # as null, and Claude Code drops a window once it resets. Draw nothing
+    # then, rather than a 0% bar for a limit that does not exist.
+    window = usage_data.get(key)
+    if not isinstance(window, dict):
+        return ""
+    pct = window.get("utilization")
+    if not isinstance(pct, (int, float)):
         return ""
 
-    ratio = min(pct / 100.0, 1.0)
+    ratio = max(0.0, min(pct / 100.0, 1.0))
     countdown = _format_reset_countdown(window.get("resets_at", ""))
     return build_bar_line(ratio, length, pct_label=pct_label, icon="⏱" if countdown else "", suffix=countdown)
 
@@ -113,3 +118,57 @@ def format_usage_session(usage_data, length=20):
 def format_usage_weekly(usage_data, length=20):
     """Format weekly (7-day) usage for display."""
     return _format_usage_bar(usage_data, "seven_day", "W", length)
+
+
+def _scope_name(scope):
+    """Human name of what a scoped limit covers: a model family or a surface."""
+    if not isinstance(scope, dict):
+        return ""
+    for key in ("model", "surface"):
+        target = scope.get(key)
+        if isinstance(target, dict):
+            target = target.get("display_name") or target.get("name") or target.get("id")
+        if isinstance(target, str) and target.strip():
+            return target.strip()
+    return ""
+
+
+def format_usage_scoped(usage_data, length=20):
+    """Format the plan limits that apply to one model or surface, one bar each.
+
+    The usage API lists them under `limits` with a `scope`, next to the
+    account-wide session and weekly windows. A model-scoped weekly limit can be
+    far closer to its cap than the weekly bar, so it gets a bar of its own,
+    labelled with the scope's initial and followed by its name.
+    """
+    from claude_tui_components.lines import build_bar_line
+
+    if not isinstance(usage_data, dict):
+        return []
+    limits = usage_data.get("limits")
+    if not isinstance(limits, list):
+        return []
+
+    lines = []
+    for limit in limits:
+        if not isinstance(limit, dict):
+            continue
+        name = _scope_name(limit.get("scope"))
+        if not name:
+            continue  # account-wide: already drawn as the S and W bars
+        # `percent` is the figure Claude shows, as `utilization` is for the
+        # account-wide windows; `percent_precise` only stands in when it's absent.
+        pct = limit.get("percent")
+        if isinstance(pct, bool) or not isinstance(pct, (int, float)):
+            pct = limit.get("percent_precise")
+        if isinstance(pct, bool) or not isinstance(pct, (int, float)):
+            continue
+        ratio = max(0.0, min(pct / 100.0, 1.0))
+        countdown = _format_reset_countdown(limit.get("resets_at", ""))
+        group = limit.get("group")
+        what = f"{name} {group}" if isinstance(group, str) and group else name
+        suffix = f"{countdown} {GRAY}{what}{RESET}" if countdown else f"{GRAY}{what}{RESET}"
+        lines.append(
+            build_bar_line(ratio, length, pct_label=name[0].upper(), icon="⏱" if countdown else "", suffix=suffix)
+        )
+    return lines

@@ -101,6 +101,8 @@ Press any key after viewing a report to return to the live dashboard.
 - **Alternate screen buffer** — clean terminal, tool output stays in normal scrollback
 - **Per-turn token sparkline** — shows output tokens per turn (scaled to peak), recent turns at full resolution, compaction markers (`↓`)
 - **Compaction prediction** — estimated turns until next auto-compaction
+- **Auto-compact window** — context bar and predictions measure against the window the session compacts in (400K by default on 1M models, or your `/autocompact` setting), not the model's full window
+- **Plan usage bars** — session (`S`) and weekly (`W`) limits, plus a bar for each model-scoped limit your plan has (e.g. `F 84% ⏱ 40h17m Fable weekly`)
 - **Agent tracking** — logs agent/subagent spawns and completions in the event log; CURRENT section shows active/total agents per turn
 - **Skill tracking** — logs skill and slash command invocations in the event log; CURRENT section shows active skill while running
 - **Efficiency chart** — `w` hotkey or `claudetui chart` standalone; horizontal/vertical bar chart showing 4-component token breakdown per segment: system (cyan), summary (yellow), useful (green), headroom (gray). Press `?` for metric explanations. Live updates as the session progresses

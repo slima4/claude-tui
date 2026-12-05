@@ -11,7 +11,6 @@ from lib import (
     format_duration,
     format_tokens,
     get_transcript_path,
-    get_context_limit,
     DEFAULT_CONTEXT_LIMIT,
 )
 
@@ -317,7 +316,7 @@ def main() -> None:
         sys.exit(1)
 
     r = parse_transcript(path)
-    ctx_limit = get_context_limit(r["model"])
+    ctx_limit = r["context_limit"]
 
     history = [v for v in r["context_history"] if v is not None]
     overall_growth, last5_growth, last10_growth = calculate_growth_rates(history)

@@ -48,7 +48,12 @@ WHITE = "\033[97m"
 GRAY = "\033[90m"
 DIM = "\033[2m"
 
-from claude_tui_core.models import MODEL_PRICING
+from claude_tui_core.models import (
+    MODEL_PRICING,
+    split_cache_creation,
+    uncounted_usage,
+    cache_write_cost,
+)
 
 
 def get_projects_dir():
@@ -112,7 +117,9 @@ def quick_parse(transcript_path):
     input_total = 0
     cache_read_total = 0
     cache_creation_total = 0
+    cache_creation_1h_total = 0  # share written to the 1-hour cache
     output_total = 0
+    counted_usage = {}  # response ID -> usage already added to the totals
 
     try:
         with open(transcript_path, "r") as f:
@@ -167,11 +174,14 @@ def quick_parse(transcript_path):
                     and "message" in obj
                     and "usage" in obj["message"]
                 ):
-                    usage = obj["message"]["usage"]
-                    input_total += usage.get("input_tokens", 0)
-                    cache_read_total += usage.get("cache_read_input_tokens", 0)
-                    cache_creation_total += usage.get("cache_creation_input_tokens", 0)
-                    output_total += usage.get("output_tokens", 0)
+                    # One transcript line per content block, each repeating
+                    # the response's usage: count a response once.
+                    usage = uncounted_usage(counted_usage, obj["message"])
+                    input_total += usage["input_tokens"]
+                    cache_read_total += usage["cache_read_input_tokens"]
+                    cache_creation_total += usage["cache_creation_input_tokens"]
+                    cache_creation_1h_total += split_cache_creation(usage)[1]
+                    output_total += usage["output_tokens"]
 
     except (FileNotFoundError, PermissionError):
         return meta
@@ -186,7 +196,7 @@ def quick_parse(transcript_path):
     meta["cost_estimate"] = (
         input_total * pricing["input"] / 1_000_000
         + cache_read_total * pricing["cache_read"] / 1_000_000
-        + cache_creation_total * pricing.get("cache_write", pricing["input"] * 1.25) / 1_000_000
+        + cache_write_cost(cache_creation_total, cache_creation_1h_total, pricing)
         + output_total * pricing["output"] / 1_000_000
     )
 

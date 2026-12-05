@@ -51,7 +51,14 @@ def main():
     # the JSON Claude Code pipes in. The transcript is parsed only for the
     # analytics it doesn't expose (history, compaction, tool/turn counts).
     context_limit = basic["context_limit"]
-    metrics = parse_transcript(basic["transcript_path"], context_limit=context_limit)
+    # Segments that already ended are measured against the window they were
+    # expected to compact in, as the monitor does; `context_limit` (which the
+    # live percentage can move) is for the segment still running.
+    metrics = parse_transcript(
+        basic["transcript_path"],
+        context_limit=basic["auto_compact_window"],
+        model_context_limit=basic["model_context_limit"],
+    )
 
     ctx_used = basic["context_tokens"]
     ctx_metrics = calculate_context_metrics(

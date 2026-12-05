@@ -40,12 +40,14 @@ def format_duration_ms(duration_ms):
 def calculate_context_metrics(
     ctx_used: int, context_limit: int, used_percentage: float | None = None
 ) -> ContextMetrics:
-    # Prefer Claude's pre-calculated input-only percentage so the bar matches
-    # /context; fall back to tokens/limit when it's absent (early session).
-    if used_percentage is not None:
-        ratio = used_percentage / 100
-    elif context_limit > 0:
+    # `context_limit` is the window the session compacts in, the same one
+    # Claude Code's used_percentage and /context count against. Tokens over
+    # that window is the same figure without the whole-number rounding, so the
+    # percentage is only the fallback for when no token count has arrived.
+    if ctx_used > 0 and context_limit > 0:
         ratio = ctx_used / context_limit
+    elif used_percentage is not None:
+        ratio = used_percentage / 100
     else:
         ratio = 0
     compact_ratio = (context_limit - COMPACT_BUFFER) / context_limit if context_limit > 0 else 0.83

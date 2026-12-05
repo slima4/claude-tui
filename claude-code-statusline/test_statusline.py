@@ -4,11 +4,18 @@
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from unittest import mock
+
+# Resolve auto-compact windows from Claude Code's defaults, not from whatever
+# this machine's own Claude Code settings or environment happen to say.
+_ISOLATED_CONFIG = tempfile.TemporaryDirectory(prefix="claudetui-test-")
+os.environ["CLAUDE_CONFIG_DIR"] = _ISOLATED_CONFIG.name
+os.environ.pop("CLAUDE_CODE_AUTO_COMPACT_WINDOW", None)
 
 import statusline
 from statusline_core import api_clients, calculations, git_info, render, transcript
@@ -29,7 +36,7 @@ class TestTranscriptParsing(unittest.TestCase):
             "transcript_path": "/tmp/t.jsonl",
             "session_id": "abcdef123456",
             "context_window": {
-                "total_input_tokens": 12345,
+                "total_input_tokens": 425_000,
                 "context_window_size": 1_000_000,
                 "used_percentage": 42.5,
             },
@@ -43,8 +50,9 @@ class TestTranscriptParsing(unittest.TestCase):
         self.assertEqual(parsed["model"], "Sonnet")
         self.assertEqual(parsed["cwd"], "project")
         self.assertEqual(parsed["session_id"], "abcdef12")
-        self.assertEqual(parsed["context_tokens"], 12345)
+        self.assertEqual(parsed["context_tokens"], 425_000)
         self.assertEqual(parsed["context_limit"], 1_000_000)
+        self.assertEqual(parsed["model_context_limit"], 1_000_000)
         self.assertEqual(parsed["used_percentage"], 42.5)
         self.assertEqual(parsed["cost_usd"], 1.23)
         self.assertEqual(parsed["duration_ms"], 125000)
@@ -61,13 +69,70 @@ class TestTranscriptParsing(unittest.TestCase):
         self.assertEqual(parsed["duration_ms"], 0)
         self.assertIsNone(parsed["usage"])
 
+    def test_parse_input_data_tolerates_null_sections(self):
+        # A key that is present but null must read the same as an absent one.
+        parsed = transcript.parse_input_data({
+            "model": None, "workspace": None, "context_window": None, "cost": None,
+            "rate_limits": None, "session_id": None, "transcript_path": None,
+        })
+        self.assertEqual(parsed["cwd"], "")
+        self.assertEqual(parsed["session_id"], "")
+        self.assertEqual(parsed["transcript_path"], "")
+        self.assertEqual(parsed["context_limit"], DEFAULT_CONTEXT_LIMIT)
+        self.assertIsNone(parsed["usage"])
+
     def test_parse_input_data_context_limit_falls_back_to_model(self):
         # When Claude Code omits context_window_size, resolve the window from the
         # model id so 1M models don't collapse to the 200k default (issue #12).
         parsed = transcript.parse_input_data(
             {"model": {"display_name": "Claude Fable 5", "id": "claude-fable-5"}}
         )
-        self.assertEqual(parsed["context_limit"], 1_000_000)
+        self.assertEqual(parsed["model_context_limit"], 1_000_000)
+        # ...and the bar measures against the 400K the session compacts in.
+        self.assertEqual(parsed["context_limit"], 400_000)
+
+    def _window(self, model_id, tokens, pct, size=1_000_000):
+        return transcript.parse_input_data({
+            "model": {"id": model_id},
+            "context_window": {
+                "total_input_tokens": tokens,
+                "context_window_size": size,
+                "used_percentage": pct,
+            },
+        })["context_limit"]
+
+    def test_window_is_the_auto_compact_window_not_the_model_window(self):
+        # Shape of a real Fable 5.2 payload: a 1M model reporting 58% at 232.6k
+        # tokens, because Claude Code counts against its 400K auto-compact window.
+        self.assertEqual(self._window("claude-fable-5-2", 232_636, 58), 400_000)
+        self.assertEqual(self._window("claude-opus-5-5", 120_000, 30), 400_000)
+
+    def test_window_follows_the_percentage_when_session_is_on_full_window(self):
+        # `/autocompact 1M`, or a Claude Code that still counts against the
+        # model's window: the percentage only fits 1M.
+        self.assertEqual(self._window("claude-fable-5-2", 232_636, 23), 1_000_000)
+        # A session past the default window can only be on a larger one.
+        self.assertEqual(self._window("claude-fable-5-2", 613_000, 61), 1_000_000)
+
+    def test_window_is_estimated_for_a_custom_size(self):
+        # e.g. `claude --autocompact 500k`: fits neither 400K nor 1M.
+        self.assertEqual(self._window("claude-fable-5-2", 250_000, 50), 500_000)
+
+    def test_window_keeps_the_default_when_percentage_says_nothing(self):
+        self.assertEqual(self._window("claude-fable-5-2", 0, None), 400_000)
+        self.assertEqual(self._window("claude-fable-5-2", 3_000, 1), 400_000)
+        # Too small a percentage to estimate a size from.
+        self.assertEqual(self._window("claude-fable-5-2", 9_000, 3), 400_000)
+
+    def test_window_survives_a_full_or_malformed_percentage(self):
+        # One large turn past the window just before compaction: still 400K.
+        self.assertEqual(self._window("claude-fable-5-2", 420_000, 100), 400_000)
+        # Not a number: nothing to learn from it.
+        self.assertEqual(self._window("claude-fable-5-2", 232_636, "58"), 400_000)
+        self.assertEqual(self._window("claude-fable-5-2", 232_636, True), 400_000)
+
+    def test_window_of_a_200k_model_is_its_context_window(self):
+        self.assertEqual(self._window("claude-haiku-4-5", 50_000, 25, size=200_000), 200_000)
 
     def test_parse_transcript_metrics_and_tools(self):
         with tempfile.TemporaryDirectory() as td:
@@ -134,13 +199,57 @@ class TestTranscriptParsing(unittest.TestCase):
             eff = calculations.calculate_efficiency(metrics, 2000)
         self.assertIn("eff", eff)
 
-    def test_context_metrics_prefers_stdin_percentage(self):
-        # stdin used_percentage wins over tokens/limit when present
-        m = calculations.calculate_context_metrics(999, 200_000, used_percentage=42.5)
-        self.assertAlmostEqual(m["ratio"], 0.425)
-        # falls back to tokens/limit when absent
+    def test_finished_segments_are_measured_against_their_own_window(self):
+        def response(tokens):
+            return {"type": "assistant", "message": {"usage": {
+                "input_tokens": 0, "cache_read_input_tokens": tokens,
+                "cache_creation_input_tokens": 0, "output_tokens": 0}, "content": []}}
+        compaction = {"type": "system", "subtype": "compact_boundary"}
+        rows = [
+            response(640_000), compaction,   # ran well past 400K: on the model's 1M
+            response(50_000), response(367_000), compaction,   # an ordinary 400K segment
+            response(60_000),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "t.jsonl")
+            _write_jsonl(p, rows)
+            m = transcript.parse_transcript(p, context_limit=400_000, model_context_limit=1_000_000)
+            self.assertEqual(m["compact_count"], 2)
+            self.assertEqual(m["total_context_built"], 1_000_000 + 400_000)
+            # headroom of each segment; the rebuilt context is all cache read here
+            self.assertEqual(m["tokens_wasted"], (1_000_000 - 640_000) + (400_000 - 367_000))
+            # Without the model's window there is nothing to widen to.
+            flat = transcript.parse_transcript(p, context_limit=400_000)
+            self.assertEqual(flat["total_context_built"], 800_000)
+
+    def test_parse_input_data_reports_expected_and_live_windows(self):
+        # The percentage says this session is on the full window; segments that
+        # already ended are still expected to have compacted at the default.
+        parsed = transcript.parse_input_data({
+            "model": {"id": "claude-fable-5-2"},
+            "context_window": {"total_input_tokens": 613_000, "context_window_size": 1_000_000,
+                               "used_percentage": 61},
+        })
+        self.assertEqual(parsed["context_limit"], 1_000_000)
+        self.assertEqual(parsed["auto_compact_window"], 400_000)
+        self.assertEqual(parsed["model_context_limit"], 1_000_000)
+
+    def test_context_metrics_ratio_is_tokens_over_window(self):
+        # Tokens over the window is Claude Code's used_percentage without the
+        # whole-number rounding, so it wins when both are present.
+        m = calculations.calculate_context_metrics(232_636, 400_000, used_percentage=58)
+        self.assertAlmostEqual(m["ratio"], 0.58159)
         m2 = calculations.calculate_context_metrics(50_000, 200_000)
         self.assertAlmostEqual(m2["ratio"], 0.25)
+        # No token count yet: fall back to the reported percentage.
+        m3 = calculations.calculate_context_metrics(0, 400_000, used_percentage=42.5)
+        self.assertAlmostEqual(m3["ratio"], 0.425)
+        self.assertEqual(calculations.calculate_context_metrics(0, 400_000)["ratio"], 0)
+
+    def test_compaction_marker_sits_at_the_ceiling_of_the_window(self):
+        # 400K window, fixed 33k buffer: Claude Code compacts at about 367K.
+        m = calculations.calculate_context_metrics(232_636, 400_000)
+        self.assertAlmostEqual(m["compact_ratio"], 367_000 / 400_000)
 
 
 class TestFormattingAndRender(unittest.TestCase):
@@ -244,6 +353,29 @@ class TestApiClientFormatting(unittest.TestCase):
         self.assertIn("%", s)
         self.assertIn("W ", w)
 
+    def test_usage_bar_skips_window_the_plan_does_not_have(self):
+        # Weekly-only plans: the usage API sends `five_hour: null`, and the
+        # stdin `rate_limits` simply omits the window. Neither may crash or
+        # draw a phantom 0% session bar.
+        weekly = {"utilization": 48, "resets_at": "2099-01-02T00:00:00Z"}
+        for usage in (
+            {"five_hour": None, "seven_day": weekly},
+            {"seven_day": weekly},
+            {"five_hour": {"utilization": None, "resets_at": None}, "seven_day": weekly},
+        ):
+            with self.subTest(usage=usage):
+                self.assertEqual(api_clients.format_usage_session(usage), "")
+                self.assertIn("W 48%", api_clients.format_usage_weekly(usage))
+
+    def test_compact_line_omits_missing_session_window(self):
+        parsed = transcript.parse_input_data({
+            "model": {"display_name": "Fable 5.2", "id": "claude-fable-5-2"},
+            "rate_limits": {"seven_day": {"used_percentage": 48, "resets_at": 4102444800}},
+        })
+        self.assertNotIn("five_hour", parsed["usage"])
+        self.assertEqual(api_clients.format_usage_session(parsed["usage"]), "")
+        self.assertIn("W 48%", api_clients.format_usage_weekly(parsed["usage"]))
+
     def test_fetch_short_circuit_when_disabled(self):
         with mock.patch("claude_tui_core.network.get_setting", return_value=False):
             self.assertIsNone(api_clients.fetch_usage())
@@ -297,6 +429,29 @@ class TestEntrypointIntegration(unittest.TestCase):
             ],
         )
         return td, p
+
+    def test_compact_line_shows_tokens_against_the_auto_compact_window(self):
+        td, p = self._write_min_transcript()
+        self.addCleanup(td.cleanup)
+        payload = self._minimal_payload(p)
+        payload["model"] = {"display_name": "Fable 5.2", "id": "claude-fable-5-2"}
+        payload["context_window"] = {
+            "total_input_tokens": 232_636,
+            "context_window_size": 1_000_000,
+            "used_percentage": 58,
+        }
+        payload["rate_limits"] = {"seven_day": {"used_percentage": 48, "resets_at": 4102444800}}
+        out = io.StringIO()
+        with mock.patch.object(sys, "argv", ["statusline.py", "--compact"]), mock.patch(
+            "sys.stdin", io.StringIO(json.dumps(payload))
+        ), mock.patch.dict(os.environ, {"COLUMNS": "200"}), redirect_stdout(out):
+            statusline.main()
+        line = re.sub(r"\033\[[0-9;]*m", "", out.getvalue())
+        self.assertIn("C 58%", line)
+        self.assertIn("232.6k/400.0k", line)
+        self.assertNotIn("1.0M", line)
+        self.assertIn("W 48%", line)
+        self.assertNotIn("S ", line)
 
     def test_main_compact_mode_outputs_line(self):
         td, p = self._write_min_transcript()

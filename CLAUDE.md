@@ -25,11 +25,11 @@ Real-time status bar for Claude Code. Single-file script.
 - Three modes: `full` (3-line), `compact` (1-line), `custom` (configurable). Switch via `claudetui mode`
 - Custom config: `~/.claude/claudeui.json` under `"custom"` key, with `is_visible(line, component)` helper
 - Pluggable widget system (3x7 grid): `matrix`, `hex`, `bars`, `progress`, `none`
-- Context window size: read from stdin `context_window.context_window_size`
-- Context fill ratio: uses stdin `context_window.used_percentage` (Claude's input-only figure, matches `/context`); falls back to `tokens / limit` when it's null (early session, post-compact)
+- Context window: the bar measures against the **auto-compact window** (where the session compacts), not the model's window. stdin `context_window.context_window_size` is the model's window (1M); the auto-compact window is resolved by `claude_tui_core/context_window.py` and stored as `context_limit` (the model's own window is kept as `model_context_limit`)
+- Context fill ratio: `total_input_tokens / context_limit`. stdin `used_percentage` is a whole number counted against the auto-compact window, so it is not used for the ratio (only as the fallback when no token count has arrived); `window_from_used_percentage()` uses it to confirm which window the session is on — the expected one, the model's full window, or a custom size
 - Terminal width: read from the `COLUMNS` env var Claude Code sets (stdout is captured, so ioctl/tput cannot detect it)
 - `install.sh` sets `refreshInterval` on the `statusLine` config so duration, rate-limit reset countdowns, and git state stay fresh while the session is idle
-- Rate-limit usage (5h / 7d): read from stdin `rate_limits` (Pro/Max only); no OAuth call from the statusline
+- Rate-limit usage (5h / 7d): read from stdin `rate_limits` (Pro/Max only); no OAuth call from the statusline. A window the plan does not have is absent or null (weekly-only plans send no `five_hour`) and draws no bar. Model-scoped limits are not in stdin, so the statusline cannot show them
 - Compaction prediction: fixed 33k buffer model (`context_limit - COMPACT_BUFFER`), not percentage-based
 - Progress bar: smooth true-color RGB gradient (`_lerp_rgb`) across 5 color stops (green→teal→yellow→peach→pink); percentage color scales relative to compaction ceiling
 
@@ -73,7 +73,8 @@ Live session dashboard for a separate terminal.
 - Log viewer: `f` cycles filter (all/errors/bash/edits/search/agents/skills/compactions), `a` toggles live auto-scroll
 - Agent tracking: logs spawns/completions in event log; CURRENT section shows active/total agents per turn
 - Skill tracking: logs skill invocations in event log; CURRENT section shows active skill while running
-- Context window: auto-detected from model in transcript (`claude-opus-4` → 1M, others → 200k); stored as `r["context_limit"]`
+- Context window: `r["context_limit"]` is the auto-compact window for the transcript's model (`get_auto_compact_window()`); it widens to the model's window (`r["model_context_limit"]`) once a segment clearly outgrows it (`widen_for_overshoot()`). Each compaction event records the window its segment ran in as `evt["limit"]`, which the waste model and efficiency chart use for headroom
+- Plan usage bars: `S` (5h) and `W` (7d) from the usage API, plus one bar per model- or surface-scoped limit in its `limits` list (`format_usage_scoped()`), e.g. `F 84% … Fable weekly`
 - Compaction prediction: fixed 33k buffer model; progress bar colors scale to compaction ceiling
 
 ### claude-code-sniffer
@@ -111,6 +112,19 @@ Claude Code hooks for automatic in-session context. Three hook scripts:
 - Hot-reloads: Core module re-reads on file change via `mtime` check, no restart needed
 - Loader: `load_settings()` / `get_setting(*keys, default=...)` in `claude_tui_core/settings.py`
 
+### Context Window (`claude_tui_core/context_window.py`)
+
+- A model's context window (1M on current models) is only the upper bound. Claude Code compacts at its **auto-compact window**, 400K by default on those models (`MODEL_AUTO_COMPACT_WINDOW` in `models.py`), so with the fixed 33k buffer compaction lands near 367K
+- `get_auto_compact_window(model_id)` follows Claude Code's precedence: `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (environment, then the `env` block of `~/.claude/settings.json`), then `modelSettings.<model>.autoCompactWindow`, then top-level `autoCompactWindow`, then the model default; never more than the model's window
+- Only user settings are visible: a window set for one launch, or in project/managed settings, is not. The statusline recovers it from stdin `used_percentage`; transcript-based tools fall back to the model's window when a segment overshoots by more than 25%
+- Tests set `CLAUDE_CONFIG_DIR` to an empty directory so they don't read the developer's own Claude Code settings
+
+### Pricing and Token Totals (`claude_tui_core/models.py`)
+
+- `MODEL_PRICING` is matched by substring, first match wins: keep a specific key (`claude-fable-5-2`) above the family key it contains (`claude-fable-5`)
+- Cache writes are priced by TTL: `usage.cache_creation` splits them into 5-minute (1.25x input, the `cache_write` rate) and 1-hour (2x input) tokens. Claude Code writes to the 1-hour cache. Use `split_cache_creation()` + `cache_write_cost()`; totals carry the 1-hour share as `cache_creation_1h`
+- Claude Code writes one transcript line per content block, each repeating the whole response's `usage`. Sum usage through `uncounted_usage()` (keyed by `message.id`) or every response is counted two or three times. Context size is a snapshot of the latest line and needs no such care
+
 ### Claude Status Page Integration (`claude_tui_core/network.py`)
 
 - API: Atlassian Statuspage v2 (`https://status.claude.com/api/v2/summary.json`)
@@ -120,6 +134,7 @@ Claude Code hooks for automatic in-session context. Three hook scripts:
 ### Plan Usage Integration (`claude_tui_core/network.py`)
 
 - API: OAuth usage endpoint (`https://api.anthropic.com/api/oauth/usage`)
+- Response: `five_hour` / `seven_day` windows (either can be null) plus a `limits` list holding every limit the plan enforces, including model-scoped ones (`kind: "weekly_scoped"`, `scope.model.display_name`); the cache keeps the list
 - Auth: Redundant token sources (Env, Credentials JSON, macOS Keychain)
 - Implementation: Centralized `fetch_usage()` and `format_usage_*` helpers
 
@@ -133,9 +148,12 @@ PYTHONPATH=. python3 claude-code-monitor/test_monitor.py -v      # monitor: pars
 PYTHONPATH=. python3 claude-code-sniffer/test_sniffer.py -v      # sniffer: formatters, SSE, session tracker, compaction
 PYTHONPATH=. python3 claude-code-statusline/test_statusline.py -v # statusline: input parsing, rendering, context limits
 PYTHONPATH=. python3 test_claudetui.py -v                        # dispatcher: version detection, sniffer discovery, installed wrapper
+PYTHONPATH=. python3 claude_tui_core/test_core.py -v             # core: pricing, cache-write TTL, usage counting, auto-compact window, usage bars
+PYTHONPATH=. python3 claude_tui_components/test_components.py -v # components: progress bars, sparklines, lines
+PYTHONPATH=. python3 claude-code-commands/tui/test_lib.py -v     # slash-command lib: transcript parsing, cost, context window
 ```
 
-`tests.yml` runs all four suites plus the syntax check on every push to main
+`tests.yml` runs all seven suites plus the syntax check on every push to main
 and every PR, on Linux and macOS.
 
 Quick syntax check for all tools:

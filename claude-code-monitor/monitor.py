@@ -59,6 +59,7 @@ from claude_tui_core.network import (
     fetch_usage as _core_fetch_usage,
     format_usage_session as _format_usage_session,
     format_usage_weekly as _format_usage_weekly,
+    format_usage_scoped as _format_usage_scoped,
 )
 
 def _fetch_api_status():
@@ -237,6 +238,10 @@ def _render_header_body(r, idle_secs, just_updated, term_width):
         lines.append(f"  {session_str}")
     if weekly_str:
         lines.append(f"  {weekly_str}")
+    # Limits scoped to one model (e.g. a Fable-only weekly cap) can bind long
+    # before the account-wide weekly bar does.
+    for scoped_str in _format_usage_scoped(usage, length=bar_width):
+        lines.append(f"  {scoped_str}")
     lines.append("")
     lines.append(f"  {sparkline}")
     compact_line = f"  {DIM}Compactions:{RESET} {CYAN}{r['compact_count']}{RESET}  {DIM}│{RESET}  {DIM}Turns left:{RESET} {turns_left}  {DIM}│{RESET}  {DIM}Since compact:{RESET} {CYAN}{r['turns_since_compact']}{RESET}"

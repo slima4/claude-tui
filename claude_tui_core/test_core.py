@@ -6,8 +6,16 @@ Covers models (pricing/limits), settings (hot-reload), and network formatting.
 import unittest
 import os
 import json
+import re
+import tempfile
 import time
 from unittest.mock import patch, MagicMock
+
+# Resolve auto-compact windows from Claude Code's defaults, not from whatever
+# this machine's own Claude Code settings or environment happen to say.
+_ISOLATED_CONFIG = tempfile.TemporaryDirectory(prefix="claudetui-test-")
+os.environ["CLAUDE_CONFIG_DIR"] = _ISOLATED_CONFIG.name
+os.environ.pop("CLAUDE_CODE_AUTO_COMPACT_WINDOW", None)
 
 from claude_tui_core.models import (
     get_context_limit, 
@@ -15,11 +23,20 @@ from claude_tui_core.models import (
     get_model_pricing_fuzzy,
     MODEL_PRICING
 )
+from claude_tui_core.models import (
+    cache_write_cost,
+    get_default_auto_compact_window,
+    split_cache_creation,
+    uncounted_usage,
+)
+from claude_tui_core import context_window
+from claude_tui_core.formatting import format_usage_scoped
 from claude_tui_core.settings import get_setting, load_settings, reset_settings_cache
 from claude_tui_core.network import (
     _try_acquire_lock,
     format_api_status, 
-    format_usage_session, 
+    format_usage_session,
+    format_usage_weekly,
     fetch_api_status
 )
 
@@ -61,6 +78,159 @@ class TestModels(unittest.TestCase):
         self.assertEqual(get_model_pricing_fuzzy(""), MODEL_PRICING["claude-sonnet-4-6"])
         self.assertEqual(get_model_pricing_fuzzy("-"), MODEL_PRICING["claude-sonnet-4-6"])
         self.assertEqual(get_model_pricing_fuzzy("unknown"), MODEL_PRICING["claude-sonnet-4-6"])
+
+    def test_specific_model_key_wins_over_the_family_it_contains(self):
+        # Substring matching is first-match-wins: 5.2 must not price as Fable 5.
+        fable52 = get_model_pricing("claude-fable-5-2")
+        self.assertEqual((fable52["input"], fable52["output"]), (8.0, 40.0))
+        self.assertEqual(fable52["cache_read"], 0.20)
+        self.assertEqual(get_model_pricing("claude-fable-5")["cache_read"], 1.0)
+        self.assertEqual(get_model_pricing("claude-opus-5-5")["input"], 4.0)
+        self.assertEqual(get_model_pricing("claude-opus-5")["input"], 5.0)
+        self.assertEqual(get_model_pricing("claude-sonnet-5-5")["cache_read"], 0.10)
+        self.assertEqual(get_model_pricing("claude-sonnet-5")["cache_read"], 0.20)
+        self.assertEqual(get_model_pricing("claude-haiku-5-5")["input"], 0.10)
+        self.assertEqual(get_model_pricing("claude-mythos-5-2")["input"], 8.0)
+        self.assertEqual(get_model_pricing("claude-mythos-preview")["input"], 10.0)
+        # Same order has to hold for abbreviated ids.
+        self.assertIs(get_model_pricing_fuzzy("opus-5-5"), MODEL_PRICING["claude-opus-5-5"])
+        self.assertIs(get_model_pricing_fuzzy("fable-5-2"), MODEL_PRICING["claude-fable-5-2"])
+        self.assertIs(get_model_pricing_fuzzy("claude-opus-5"), MODEL_PRICING["claude-opus-5"])
+
+    def test_cache_write_priced_by_ttl(self):
+        fable = MODEL_PRICING["claude-fable-5-2"]
+        usage = {
+            "cache_creation_input_tokens": 1_000_000,
+            "cache_creation": {"ephemeral_1h_input_tokens": 600_000, "ephemeral_5m_input_tokens": 400_000},
+        }
+        self.assertEqual(split_cache_creation(usage), (400_000, 600_000))
+        # 0.4M at the 5-minute rate ($10) + 0.6M at the 1-hour rate (2 x $8).
+        self.assertAlmostEqual(cache_write_cost(1_000_000, 600_000, fable), 4.0 + 9.6)
+        # No per-TTL breakdown (older transcripts): all 5-minute, as before.
+        self.assertEqual(split_cache_creation({"cache_creation_input_tokens": 500}), (500, 0))
+        self.assertAlmostEqual(cache_write_cost(1_000_000, 0, fable), 10.0)
+        # A breakdown larger than the total cannot push the 5-minute share negative.
+        self.assertEqual(
+            split_cache_creation({"cache_creation_input_tokens": 10, "cache_creation": {"ephemeral_1h_input_tokens": 99}}),
+            (0, 10),
+        )
+
+    def test_usage_of_a_response_is_counted_once(self):
+        # One transcript line per content block; every line repeats the usage.
+        usage = {
+            "input_tokens": 3, "cache_read_input_tokens": 100_000, "output_tokens": 500,
+            "cache_creation_input_tokens": 2_000,
+            "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 2_000},
+        }
+        counted = {}
+        first = uncounted_usage(counted, {"id": "msg_1", "usage": usage})
+        self.assertEqual(first["cache_read_input_tokens"], 100_000)
+        self.assertEqual(first["output_tokens"], 500)
+        self.assertEqual(split_cache_creation(first), (0, 2_000))
+        repeat = uncounted_usage(counted, {"id": "msg_1", "usage": usage})
+        self.assertEqual([repeat[k] for k in ("input_tokens", "cache_read_input_tokens",
+                                              "cache_creation_input_tokens", "output_tokens")], [0, 0, 0, 0])
+        self.assertEqual(split_cache_creation(repeat), (0, 0))
+        # A later line that reports more adds only the difference.
+        grown = uncounted_usage(counted, {"id": "msg_1", "usage": dict(usage, output_tokens=800)})
+        self.assertEqual(grown["output_tokens"], 300)
+        self.assertEqual(grown["cache_read_input_tokens"], 0)
+        # Another response counts in full; so does a message with no ID.
+        self.assertEqual(uncounted_usage(counted, {"id": "msg_2", "usage": usage})["output_tokens"], 500)
+        for _ in range(2):
+            self.assertEqual(uncounted_usage(counted, {"usage": usage})["output_tokens"], 500)
+        self.assertEqual(uncounted_usage(counted, {"id": "msg_3"})["output_tokens"], 0)
+
+    def test_default_auto_compact_window(self):
+        # Current 1M models compact in a 400K window by default.
+        for model in ("claude-fable-5-2", "claude-opus-5-5", "claude-opus-4-7", "claude-sonnet-5", "claude-haiku-5-5"):
+            self.assertEqual(get_default_auto_compact_window(model), 400_000, model)
+        # Others compact at their own context window.
+        self.assertEqual(get_default_auto_compact_window("claude-opus-4-6"), 1_000_000)
+        self.assertEqual(get_default_auto_compact_window("claude-haiku-4-5"), 200_000)
+        self.assertEqual(get_default_auto_compact_window("unknown"), 200_000)
+        # Never larger than the window the caller knows the model has.
+        self.assertEqual(get_default_auto_compact_window("claude-fable-5-2", 200_000), 200_000)
+
+
+class TestContextWindow(unittest.TestCase):
+    def _configured(self, model, settings=None, env=None):
+        environ = {k: v for k, v in os.environ.items() if k != context_window.AUTO_COMPACT_WINDOW_ENV}
+        if env is not None:
+            environ[context_window.AUTO_COMPACT_WINDOW_ENV] = env
+        with patch.object(context_window, "_load_claude_settings", return_value=settings or {}), \
+                patch.dict(os.environ, environ, clear=True):
+            return context_window.get_auto_compact_window(model)
+
+    def test_default_when_nothing_is_configured(self):
+        self.assertEqual(self._configured("claude-fable-5-2"), 400_000)
+        self.assertEqual(self._configured("claude-opus-4-6"), 1_000_000)
+
+    def test_user_settings(self):
+        self.assertEqual(self._configured("claude-fable-5-2", {"autoCompactWindow": 500_000}), 500_000)
+        per_model = {
+            "autoCompactWindow": 500_000,
+            "modelSettings": {"claude-fable-5-2": {"autoCompactWindow": 1_000_000}},
+        }
+        # What /autocompact saved for the model beats the top-level key...
+        self.assertEqual(self._configured("claude-fable-5-2", per_model), 1_000_000)
+        self.assertEqual(self._configured("claude-fable-5-2[1m]", per_model), 1_000_000)
+        self.assertEqual(self._configured("claude-fable-5-2-20261101", per_model), 1_000_000)
+        # ...and only for that model.
+        self.assertEqual(self._configured("claude-opus-5-5", per_model), 500_000)
+        # An entry for a model whose name this one merely starts with is not its entry.
+        older = {"modelSettings": {"claude-opus-5": {"autoCompactWindow": 1_000_000},
+                                   "claude-fable-5": {"autoCompactWindow": 1_000_000}}}
+        self.assertEqual(self._configured("claude-opus-5-5", older), 400_000)
+        self.assertEqual(self._configured("claude-fable-5-2", older), 400_000)
+        self.assertEqual(self._configured("claude-opus-5", older), 1_000_000)
+        # "auto" means the default, even with a top-level value in the file.
+        auto = {"autoCompactWindow": 500_000, "modelSettings": {"claude-fable-5-2": {"autoCompactWindow": "auto"}}}
+        self.assertEqual(self._configured("claude-fable-5-2", auto), 400_000)
+        # Below the minimum Claude Code accepts: not a usable setting.
+        self.assertEqual(self._configured("claude-fable-5-2", {"autoCompactWindow": 5}), 400_000)
+
+    def test_environment_overrides_settings(self):
+        settings = {"autoCompactWindow": 500_000}
+        self.assertEqual(self._configured("claude-fable-5-2", settings, env="300000"), 300_000)
+        self.assertEqual(self._configured("claude-fable-5-2", settings, env="250k"), 250_000)
+        self.assertEqual(self._configured("claude-fable-5-2", settings, env="1M"), 1_000_000)
+        # A bare small number is tokens, which Claude Code raises to its minimum.
+        self.assertEqual(self._configured("claude-fable-5-2", settings, env="200"), 100_000)
+        # Unusable value: ignored, settings apply.
+        for junk in ("lots", "", "inf", "nan", "-5", "0"):
+            self.assertEqual(self._configured("claude-fable-5-2", settings, env=junk), 500_000, junk)
+        for junk in (float("inf"), float("nan"), 1e999, True, [], {}):
+            self.assertEqual(self._configured("claude-fable-5-2", {"autoCompactWindow": junk}), 400_000, junk)
+        # The `env` block of settings.json sets it for the session too.
+        self.assertEqual(
+            self._configured("claude-fable-5-2", {"env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "600k"}}), 600_000
+        )
+
+    def test_never_larger_than_the_model_window(self):
+        self.assertEqual(self._configured("claude-haiku-4-5", {"autoCompactWindow": 900_000}), 200_000)
+
+    def test_widen_for_overshoot(self):
+        widen = context_window.widen_for_overshoot
+        self.assertEqual(widen(400_000, 1_000_000, 380_000), 400_000)
+        # One big turn past the window right before compaction is not a bigger window.
+        self.assertEqual(widen(400_000, 1_000_000, 430_000), 400_000)
+        self.assertEqual(widen(400_000, 1_000_000, 613_000), 1_000_000)
+        self.assertEqual(widen(200_000, 200_000, 999_000), 200_000)
+
+    def test_settings_file_is_read_from_config_dir(self):
+        with tempfile.TemporaryDirectory() as td:
+            with open(os.path.join(td, "settings.json"), "w") as f:
+                json.dump({"modelSettings": {"claude-fable-5-2": {"autoCompactWindow": 700_000}}}, f)
+            with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": td}):
+                self.assertEqual(context_window.get_auto_compact_window("claude-fable-5-2"), 700_000)
+        # A broken or missing file falls back to the default.
+        with tempfile.TemporaryDirectory() as td:
+            with open(os.path.join(td, "settings.json"), "w") as f:
+                f.write("{not json")
+            with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": td}):
+                self.assertEqual(context_window.get_auto_compact_window("claude-fable-5-2"), 400_000)
+
 
 class TestSettings(unittest.TestCase):
     def setUp(self):
@@ -110,6 +280,51 @@ class TestNetwork(unittest.TestCase):
         res = format_usage_session(usage)
         self.assertIn("S", res)
         self.assertIn("50%", res)
+
+    def test_format_usage_null_window(self):
+        # /api/oauth/usage returns `five_hour: null` on weekly-only plans;
+        # the key is present, so a `.get(key, {})` default does not apply.
+        usage = {
+            "five_hour": None,
+            "seven_day": {"utilization": 48.0, "resets_at": "2099-01-01T00:00:00Z"},
+        }
+        self.assertEqual(format_usage_session(usage), "")
+        self.assertIn("48%", format_usage_weekly(usage))
+
+    def test_format_usage_scoped(self):
+        # Shape of /api/oauth/usage `limits`: account-wide entries have no
+        # scope; the Fable entry is the one the weekly bar does not show.
+        usage = {
+            "seven_day": {"utilization": 48.0, "resets_at": "2099-01-01T00:00:00Z"},
+            "limits": [
+                {"kind": "weekly_all", "group": "weekly", "percent": 48, "scope": None,
+                 "resets_at": "2099-01-01T00:00:00Z"},
+                {"kind": "weekly_scoped", "group": "weekly", "percent": 81, "percent_precise": 80.4,
+                 "resets_at": "2099-01-01T00:00:00Z",
+                 "scope": {"model": {"id": None, "display_name": "Fable"}, "surface": None}},
+            ],
+        }
+        lines = format_usage_scoped(usage)
+        self.assertEqual(len(lines), 1)
+        plain = re.sub(r"\033\[[0-9;]*m", "", lines[0])
+        # The displayed figure, as for the weekly bar; not the precise one.
+        self.assertIn("F 81%", plain)
+        self.assertIn("Fable weekly", plain)
+        precise_only = {"limits": [dict(usage["limits"][1], percent=None)]}
+        self.assertIn("F 80%", re.sub(r"\033\[[0-9;]*m", "", format_usage_scoped(precise_only)[0]))
+        # Nothing scoped, no list, malformed entries: no bars, no crash.
+        self.assertEqual(format_usage_scoped({"limits": usage["limits"][:1]}), [])
+        self.assertEqual(format_usage_scoped({"limits": None}), [])
+        self.assertEqual(format_usage_scoped(None), [])
+        self.assertEqual(
+            format_usage_scoped({"limits": ["x", {"scope": {"model": {"display_name": "Fable"}}, "percent": None}]}), []
+        )
+
+    def test_usage_cache_keeps_plan_limits(self):
+        from claude_tui_core.network import _build_usage_cache
+        cache = _build_usage_cache({"five_hour": None, "seven_day": {"utilization": 1}, "limits": [{"kind": "x"}, "junk"]})
+        self.assertEqual(cache["limits"], [{"kind": "x"}])
+        self.assertEqual(_build_usage_cache({})["limits"], [])
 
     @patch("claude_tui_core.network._read_json_file")
     @patch("threading.Thread")

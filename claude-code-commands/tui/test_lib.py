@@ -6,6 +6,12 @@ import sys
 import tempfile
 import unittest
 
+# Resolve auto-compact windows from Claude Code's defaults, not from whatever
+# this machine's own Claude Code settings or environment happen to say.
+_ISOLATED_CONFIG = tempfile.TemporaryDirectory(prefix="claudetui-test-")
+os.environ["CLAUDE_CONFIG_DIR"] = _ISOLATED_CONFIG.name
+os.environ.pop("CLAUDE_CODE_AUTO_COMPACT_WINDOW", None)
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lib import (
     parse_transcript,
@@ -73,13 +79,19 @@ class TestGetPricing(unittest.TestCase):
 
     def test_opus_4(self):
         pricing = get_pricing("claude-opus-4-6-20250529")
-        self.assertEqual(pricing["input"], 15.0)
-        self.assertEqual(pricing["output"], 75.0)
+        self.assertEqual(pricing["input"], 5.0)
+        self.assertEqual(pricing["output"], 25.0)
+
+    def test_fable_5_2_is_not_priced_as_fable_5(self):
+        pricing = get_pricing("claude-fable-5-2")
+        self.assertEqual(pricing["input"], 8.0)
+        self.assertEqual(pricing["output"], 40.0)
+        self.assertEqual(get_pricing("claude-fable-5")["input"], 10.0)
 
     def test_haiku(self):
         pricing = get_pricing("claude-haiku-4-5")
-        self.assertEqual(pricing["input"], 0.80)
-        self.assertEqual(pricing["output"], 4.0)
+        self.assertEqual(pricing["input"], 1.0)
+        self.assertEqual(pricing["output"], 5.0)
 
     def test_unknown_model(self):
         pricing = get_pricing("unknown-model")
@@ -264,6 +276,59 @@ class TestParseTranscript(unittest.TestCase):
             self.assertEqual(result["tokens"]["input"], 100)
             self.assertEqual(result["tokens"]["output"], 50)
             self.assertEqual(result["model"], "claude-sonnet-4-6")
+        finally:
+            os.unlink(path)
+
+    def test_window_is_decided_per_segment(self):
+        # One segment long ago ran on the full window; the current one is an
+        # ordinary 400K segment and must be measured as such.
+        import json
+        def response(n, tokens):
+            return json.dumps({"type": "assistant", "timestamp": "2026-01-01T10:00:01Z", "message": {
+                "id": f"msg_{n}", "model": "claude-fable-5-2", "content": [],
+                "usage": {"input_tokens": 0, "cache_read_input_tokens": tokens, "output_tokens": 0}}})
+        compaction = json.dumps({"type": "system", "subtype": "compact_boundary"})
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False) as f:
+            f.write("\n".join([response(1, 640_000), compaction, response(2, 366_000), compaction,
+                               response(3, 120_000)]) + "\n")
+            path = f.name
+        try:
+            result = parse_transcript(path)
+            self.assertEqual([e["limit"] for e in result["compact_events"]], [1_000_000, 400_000])
+            self.assertEqual(result["context_limit"], 400_000)
+            self.assertEqual(result["model_context_limit"], 1_000_000)
+            self.assertNotIn("segment_peak", result["compact_events"][0])
+        finally:
+            os.unlink(path)
+
+    def test_response_split_over_lines_and_1h_cache_writes(self):
+        # Claude Code writes one line per content block, each repeating the
+        # response's usage; cache writes carry a per-TTL breakdown.
+        import json
+        usage = {
+            "input_tokens": 10, "cache_read_input_tokens": 100_000, "output_tokens": 500,
+            "cache_creation_input_tokens": 1_000_000,
+            "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 1_000_000},
+        }
+        def line(kind):
+            return json.dumps({"type": "assistant", "timestamp": "2026-01-01T10:00:01Z", "message": {
+                "id": "msg_1", "model": "claude-fable-5-2", "content": [{"type": kind}], "usage": usage}})
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False) as f:
+            f.write('{"type": "user", "timestamp": "2026-01-01T10:00:00Z", "message": {"content": "hello"}}\n')
+            f.write(line("thinking") + "\n" + line("tool_use") + "\n")
+            path = f.name
+        try:
+            result = parse_transcript(path)
+            self.assertEqual(result["tokens"]["cache_read"], 100_000)
+            self.assertEqual(result["tokens"]["cache_creation"], 1_000_000)
+            self.assertEqual(result["tokens"]["cache_creation_1h"], 1_000_000)
+            self.assertEqual(result["tokens"]["output"], 500)
+            self.assertEqual(len(result["per_response"]), 1)
+            self.assertEqual(result["last_context"], 1_100_510)
+            # 1M model, but the session is past the 400K auto-compact window.
+            self.assertEqual(result["context_limit"], 1_000_000)
+            cost = calc_cost(result["tokens"], get_pricing(result["model"]))
+            self.assertAlmostEqual(cost["cache_write"], 16.0)  # 1-hour writes: 2 x $8
         finally:
             os.unlink(path)
 

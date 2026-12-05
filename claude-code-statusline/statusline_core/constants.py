@@ -13,6 +13,11 @@ from claude_tui_core.models import (
     MODEL_PRICING,
     get_context_limit,
 )
+from claude_tui_core.context_window import (
+    get_auto_compact_window,
+    widen_for_overshoot,
+    window_from_used_percentage,
+)
 
 # ANSI colors
 from claude_tui_components.colors import (
