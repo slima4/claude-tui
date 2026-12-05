@@ -605,6 +605,28 @@ class TestReports(unittest.TestCase):
         self.assertEqual(r["context_history"], [200_500])
 
 
+class TestInstalledLayout(unittest.TestCase):
+    """The slash commands run each script with plain python3 through the
+    ~/.claude/commands/tui symlink, without the dispatcher's PYTHONPATH."""
+
+    def test_reports_import_without_pythonpath(self):
+        import subprocess
+        tui_dir = os.path.dirname(os.path.abspath(__file__))
+        with tempfile.TemporaryDirectory() as home:
+            commands = os.path.join(home, ".claude", "commands")
+            os.makedirs(commands)
+            os.symlink(tui_dir, os.path.join(commands, "tui"))
+            env = {"HOME": home, "PATH": os.environ.get("PATH", "")}
+            for script in ("cost_report.py", "context_report.py", "session_report.py", "perf_report.py"):
+                # -I: no PYTHONPATH, no user site, no script dir added implicitly.
+                proc = subprocess.run(
+                    [sys.executable, "-I", os.path.join(commands, "tui", script)],
+                    cwd=home, env=env, capture_output=True, text=True, timeout=30,
+                )
+                self.assertNotIn("Traceback", proc.stderr, script)
+                self.assertIn("No transcript found", proc.stdout, script)
+
+
 class TestFindTranscript(unittest.TestCase):
     """Tests for find_transcript function."""
 

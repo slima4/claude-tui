@@ -8,6 +8,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
+# Slash commands run these scripts with plain python3, not through the
+# claudetui dispatcher that puts the shared packages on PYTHONPATH. They sit
+# two levels up: the repo root, or libexec in the Homebrew install. Resolve
+# the ~/.claude/commands/tui symlink first.
+_SHARED_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+if _SHARED_ROOT not in sys.path:
+    sys.path.insert(0, _SHARED_ROOT)
+
 from claude_tui_core.models import (
     MODEL_PRICING,
     MODEL_CONTEXT_WINDOW,
