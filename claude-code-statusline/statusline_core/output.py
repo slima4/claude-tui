@@ -15,12 +15,17 @@ def render_compact(compact_line):
         print(f" {compact_line}")
 
 
-def render_full(line1_parts, line2_parts, line3_lines, ratio, metrics, term_cols_padded, script_dir):
-    """Print full/custom multi-line mode with optional widget."""
+def active_widget(script_dir):
+    """The widget full mode draws on the left, or None."""
     widget_name = get_setting("custom", "widget", default=None) or os.environ.get(
         "STATUSLINE_WIDGET", "matrix"
     )
-    widget_fn = load_widget(script_dir, widget_name)
+    return load_widget(script_dir, widget_name)
+
+
+def render_full(line1_parts, line2_parts, line3_lines, ratio, metrics, term_cols_padded, script_dir):
+    """Print full/custom multi-line mode with optional widget."""
+    widget_fn = active_widget(script_dir)
     sep = f" {GRAY}⋮{RESET} "
 
     # The widget column takes 8 columns ahead of each line ("" + 7-column

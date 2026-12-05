@@ -402,6 +402,20 @@ class TestNetwork(unittest.TestCase):
         self.assertNotIn("Fable", short)
         self.assertEqual(format_usage_scoped_items(usage)[0][0], 88)
 
+    def test_unnamed_scoped_bars_keep_names_that_share_an_initial(self):
+        from claude_tui_core import format_usage_scoped_items  # exported from the package
+        reset = "2099-01-01T00:00:00Z"
+        usage = {"limits": [
+            {"group": "weekly", "percent": 88, "resets_at": reset, "scope": {"model": {"display_name": "Fable"}}},
+            {"group": "weekly", "percent": 40, "resets_at": reset, "scope": {"surface": {"name": "Fable Code"}}},
+            {"group": "weekly", "percent": 10, "resets_at": reset, "scope": {"model": {"display_name": "Opus"}}},
+        ]}
+        strip = lambda s: re.sub(r"\x1b\[[0-9;]*m", "", s)
+        lines = [strip(line) for _, line in format_usage_scoped_items(usage, named=False)]
+        self.assertIn("Fable weekly", lines[0])
+        self.assertIn("Fable Code weekly", lines[1])
+        self.assertNotIn("Opus", lines[2])
+
     def test_cached_scoped_limits_only_while_fresh(self):
         from claude_tui_core import network
         limits = [{"kind": "weekly_scoped", "percent": 92,

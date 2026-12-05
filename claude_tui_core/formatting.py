@@ -152,6 +152,11 @@ def format_usage_scoped_items(usage_data, length=20, named=True):
     if not isinstance(limits, list):
         return []
 
+    # Without its name a bar is told apart by its initial alone, so a limit
+    # keeps its name when another one shares that initial.
+    initials = [_scope_name(l.get("scope"))[:1].upper() for l in limits if isinstance(l, dict)]
+    shared = {i for i in initials if i and initials.count(i) > 1}
+
     lines = []
     for limit in limits:
         if not isinstance(limit, dict):
@@ -170,7 +175,7 @@ def format_usage_scoped_items(usage_data, length=20, named=True):
         countdown = _format_reset_countdown(limit.get("resets_at", ""))
         group = limit.get("group")
         what = f"{name} {group}" if isinstance(group, str) and group else name
-        if not named:
+        if not named and name[0].upper() not in shared:
             suffix = countdown
         elif countdown:
             suffix = f"{countdown} {GRAY}{what}{RESET}"

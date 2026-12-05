@@ -31,6 +31,7 @@ Real-time status bar for Claude Code. Single-file script.
 - `install.sh` sets `refreshInterval` on the `statusLine` config so duration, rate-limit reset countdowns, and git state stay fresh while the session is idle
 - Rate-limit usage (5h / 7d): read from stdin `rate_limits` (Pro/Max only); no OAuth call from the statusline. A window the plan does not have is absent or null (weekly-only plans send no `five_hour`) and draws no bar. Model-scoped limits are not in stdin; the statusline shows them from the usage cache the monitor writes (`cached_scoped_limits()`, file only, while under 30 minutes old), on the weekly bar's line (each on its own row when they don't fit side by side)
 - Compact mode fits its one line to `COLUMNS` less the right-edge buffer (`_fit_plan_bars()` in `render.py`): plan bars shrink to 10 cells, then model-scoped limits drop their names, then the plan bar furthest from its limit is dropped
+- Fitting counts terminal columns, not characters: `display_width()` / `truncate()` in `claude_tui_components/utils.py` count wide characters (`⚡`) and `⏱` as two columns. Full-mode lines leave room for the widget column (`DisplayState.widget_column`, 0 with widget `none`)
 - Compaction prediction: fixed 33k buffer model (`context_limit - COMPACT_BUFFER`), not percentage-based
 - Progress bar: smooth true-color RGB gradient (`_lerp_rgb`) across 5 color stops (green→teal→yellow→peach→pink); percentage color scales relative to compaction ceiling
 

@@ -1,6 +1,6 @@
 """Terminal layout calculations — sizing, fitting, width breakpoints."""
 
-from claude_tui_components.utils import visible_len
+from claude_tui_components.utils import display_width
 
 
 def calculate_bar_widths(term_cols_padded):
@@ -19,7 +19,7 @@ def fit_parts(parts, max_width, sep_vis=3):
     fitted = []
     used = 1  # leading space in output
     for part in parts:
-        part_width = visible_len(part)
+        part_width = display_width(part)
         extra = part_width if not fitted else sep_vis + part_width
         if used + extra > max_width:
             if not fitted:

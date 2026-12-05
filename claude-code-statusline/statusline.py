@@ -22,7 +22,7 @@ from statusline_core.calculations import (
 from statusline_core.display_state import DisplayState
 from statusline_core.git_info import format_git_branch, get_git_branch, get_git_diff_stat
 from statusline_core.layout import calculate_bar_widths
-from statusline_core.output import render_compact, render_full
+from statusline_core.output import active_widget, render_compact, render_full
 from statusline_core.render import (
     build_compact_line,
     build_line1_parts,
@@ -87,7 +87,9 @@ def main():
             usage = {**usage, "limits": limits}
 
     ds = DisplayState(
-        width=term_cols_padded,
+        # At least one column: COLUMNS can be at or under the buffer.
+        width=max(1, term_cols_padded),
+        widget_column=0 if compact_mode or active_widget(os.path.dirname(os.path.abspath(__file__))) is None else 9,
         model=basic["model"],
         session_id=basic["session_id"],
         cwd=basic["cwd"],

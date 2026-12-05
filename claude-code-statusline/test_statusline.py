@@ -217,7 +217,7 @@ class TestTranscriptParsing(unittest.TestCase):
         limit = {"kind": "weekly_scoped", "percent": 92, "resets_at": "2099-01-01T00:00:00Z",
                  "scope": {"model": {"id": "claude-fable-5-2", "display_name": "Fable"}}}
         usage = {"seven_day": {"utilization": 48, "resets_at": "2099-01-01T00:00:00Z"}, "limits": [limit]}
-        ds = mock.Mock(usage=usage, bar_length=20, width=0, metrics={"recent_tools": [], "current_turn_file_edits": {}})
+        ds = mock.Mock(usage=usage, bar_length=20, width=None, widget_column=9, metrics={"recent_tools": [], "current_turn_file_edits": {}})
         plain = re.sub(r"\x1b\[[0-9;]*m", "", render.build_line3_parts(ds)[0])
         self.assertIn("W 48%", plain)
         self.assertIn("F 92%", plain)
@@ -260,7 +260,7 @@ class TestTranscriptParsing(unittest.TestCase):
     def test_compact_line_fits_its_width(self):
         with mock.patch.object(render, "is_visible", lambda line, comp: True), \
                 mock.patch.object(render, "_scoped_visible", lambda: True):
-            wide = self._visible(render.build_compact_line(self._plan_ds(0)))
+            wide = self._visible(render.build_compact_line(self._plan_ds(None)))
             self.assertIn("S 34%", wide)
             self.assertIn("Fable weekly", wide)
             for width in (180, 140, 110, 90, 60):
@@ -302,6 +302,34 @@ class TestTranscriptParsing(unittest.TestCase):
         line1 = self._visible(out.getvalue().splitlines()[0])
         # 8 widget columns + " " + 30 + " ⋮ " + 30 = 72 > 70: B goes whole.
         self.assertEqual(line1, " 1234567 " + "A" * 30)
+
+    def test_plan_fitting_review_cases(self):
+        # A width at or under zero still fits (statusline clamps to 1).
+        with mock.patch.object(render, "is_visible", lambda line, comp: True), \
+                mock.patch.object(render, "_scoped_visible", lambda: True):
+            self.assertLessEqual(len(self._visible(render.build_compact_line(self._plan_ds(1)))), 0)
+            # Visibility is read once: a setting flipping mid-build can't
+            # leave the variants with different bars.
+            calls = iter([True, False, False])
+            with mock.patch.object(render, "_scoped_visible", lambda: next(calls)):
+                render.build_compact_line(self._plan_ds(60))
+            # Without a widget the split leaves no extra indent and only
+            # triggers when the row is wider than the whole width.
+            ds = self._plan_ds(60)
+            ds.widget_column = 0
+            rows = render.build_line3_parts(ds)
+            self.assertIn("W 71%", self._visible(rows[0]))
+            self.assertFalse(self._visible(rows[1]).startswith(" "))
+            # A row too wide even on its own is shortened, not cut mid-name.
+            ds = self._plan_ds(45)
+            for row in render.build_line3_parts(ds)[:2]:
+                self.assertLessEqual(ds.widget_column + len(self._visible(row)), 45, row)
+
+    def test_display_width_counts_wide_characters(self):
+        from claude_tui_components.utils import display_width, truncate
+        self.assertEqual(display_width("\x1b[93m⚡\x1b[0m1.0k"), 6)
+        self.assertEqual(display_width("⏱ 1h"), 5)
+        self.assertEqual(display_width(truncate("⚡⚡⚡", 3)), 2)
 
     def test_compaction_tick_follows_the_percentage_override(self):
         with mock.patch.dict(os.environ, {"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50"}):
