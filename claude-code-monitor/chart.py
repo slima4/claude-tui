@@ -49,7 +49,9 @@ def _build_segments(r, context_limit=None):
     prev_system = sys_prompt  # first segment also has system prompt
     for evt in r["compact_events"]:
         peak = evt["context_before"]
-        headroom = max(0, context_limit - peak)
+        # A finished segment keeps the window it ran in, which can be the
+        # model's full window when it ran past the auto-compact window.
+        headroom = max(0, evt.get("limit", context_limit) - peak)
         summary = max(0, prev_rebuild - prev_system)
         useful = peak - prev_system - summary  # exclude system & summary shown separately
         segments.append({
@@ -83,8 +85,9 @@ def _build_segments(r, context_limit=None):
 def _render_horizontal_chart(segments, num_compactions, w, context_limit=DEFAULT_CONTEXT_LIMIT):
     """Render horizontal bar chart of segments."""
     lines = []
-    # Scale all bars to context_limit so completed segments show full width
-    scale_ref = context_limit
+    # Scale all bars to context_limit so completed segments show full width;
+    # a segment that outgrew the window stretches the scale instead of the bar.
+    scale_ref = max([context_limit] + [s["peak"] + s["headroom"] for s in segments])
     bar_width = max(20, w - 24)
 
     lines.append(f"  {BOLD}CONTEXT EFFICIENCY — HORIZONTAL{RESET}")
@@ -139,7 +142,7 @@ def _render_horizontal_chart(segments, num_compactions, w, context_limit=DEFAULT
 
         peak_str = format_tokens(int(seg["peak"]))
         if not is_active:
-            lines.append(f"  {BOLD}{label}{RESET}  {bar}  {GRAY}{format_tokens(context_limit)}{RESET}")
+            lines.append(f"  {BOLD}{label}{RESET}  {bar}  {GRAY}{format_tokens(int(seg['peak'] + seg['headroom']))}{RESET}")
         else:
             lines.append(f"  {BOLD}{label}{RESET}  {bar}  {GRAY}{peak_str}{RESET}")
 
@@ -169,7 +172,7 @@ def _render_horizontal_chart(segments, num_compactions, w, context_limit=DEFAULT
 def _render_vertical_chart(segments, num_compactions, w, h, context_limit=DEFAULT_CONTEXT_LIMIT):
     """Render vertical stacked bar chart of segments."""
     lines = []
-    scale_ref = context_limit
+    scale_ref = max([context_limit] + [s["peak"] + s["headroom"] for s in segments])
     chart_height = max(8, min(h - 12, 20))
     col_width = max(6, min(12, (w - 10) // max(len(segments), 1)))
     num_cols = min(len(segments), (w - 10) // col_width)
@@ -191,14 +194,21 @@ def _render_vertical_chart(segments, num_compactions, w, h, context_limit=DEFAUL
         useful_rows = total_rows - system_rows - summary_rows - headroom_rows
         if useful_rows < 0:
             useful_rows = 0
+        if total_t > 0 and total_rows == 0:
+            # Too small for a row once another segment stretches the scale:
+            # keep it in sight with one row, drawn as its largest part.
+            parts = ("system", "summary", "useful", "headroom")
+            largest = max(parts, key=lambda part: seg[part])
+            system_rows, summary_rows, useful_rows, headroom_rows = (int(part == largest) for part in parts)
+            total_rows = 1
         cols.append((system_rows, summary_rows, useful_rows, headroom_rows, total_rows))
 
     # Y-axis labels
     for row in range(chart_height, 0, -1):
         if row == chart_height:
-            y_label = format_tokens(context_limit)
+            y_label = format_tokens(int(scale_ref))
         elif row == chart_height // 2:
-            y_label = format_tokens(context_limit // 2)
+            y_label = format_tokens(int(scale_ref) // 2)
         elif row == 1:
             y_label = "0"
         else:

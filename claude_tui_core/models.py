@@ -1,12 +1,14 @@
 """
 Single source of truth for all Anthropic model domain data.
-Owns: MODEL_PRICING, MODEL_CONTEXT_WINDOW, COMPACT_BUFFER, get_context_limit(), get_model_pricing()
+Owns: MODEL_PRICING, MODEL_CONTEXT_WINDOW, MODEL_AUTO_COMPACT_WINDOW,
+COMPACT_BUFFER, get_context_limit(), get_default_auto_compact_window(),
+get_model_pricing(), split_cache_creation(), cache_write_cost(), uncounted_usage()
 """
 
 # Context window sizes by model family.
 # Substring-matched against the model ID (first match wins), so order the more
 # specific keys before broader ones. Models absent here fall back to
-# DEFAULT_CONTEXT_LIMIT (200k) — that covers Haiku, older/legacy Sonnet, and
+# DEFAULT_CONTEXT_LIMIT (200k) — that covers Haiku 4.5, older/legacy Sonnet, and
 # the 200k Opus releases (4.5 and earlier). The 1M window starts at Opus 4.6,
 # so this cannot be collapsed to a "claude-opus-4" prefix.
 MODEL_CONTEXT_WINDOW = {
@@ -16,30 +18,79 @@ MODEL_CONTEXT_WINDOW = {
     "claude-opus-4-6": 1_000_000,
     "claude-fable-5": 1_000_000,
     "claude-sonnet-5": 1_000_000,
-    "claude-mythos": 1_000_000,   # Mythos preview / Mythos 5
+    "claude-haiku-5-5": 1_000_000,
+    "claude-mythos": 1_000_000,   # Mythos preview / Mythos 5.x
 }
 DEFAULT_CONTEXT_LIMIT = 200_000
 COMPACT_BUFFER = 33_000
 
+# Where Claude Code auto-compacts by default, which is not the model's window.
+# On the current native-1M models the default ("auto") auto-compact window is
+# 400K, so a session compacts at about 367K (window - COMPACT_BUFFER) and never
+# gets near 1M unless the user raises the window. Models absent here compact at
+# their context window. Substring-matched like MODEL_CONTEXT_WINDOW.
+MODEL_AUTO_COMPACT_WINDOW = {
+    "claude-fable-5": 400_000,
+    "claude-mythos-5": 400_000,
+    "claude-opus-5": 400_000,
+    "claude-opus-4-8": 400_000,
+    "claude-opus-4-7": 400_000,
+    "claude-sonnet-5": 400_000,
+    "claude-haiku-5-5": 400_000,
+}
+
 # Pricing per million tokens (input, cache_read, cache_write, output).
-# Convention: cache_read = 0.1x input, cache_write (5-min) = 1.25x input.
-# Keys are substring-matched against the model ID (get_model_pricing); each key
-# is a full, distinct model ID so match order is unambiguous.
-# Note: Sonnet 5 has an introductory rate ($2/$10 through 2026-08-31); the
-# durable standard rate ($3/$15) is used here so the figure stays correct after
-# the intro window closes.
+# `cache_write` is the 5-minute rate (1.25x input). A 1-hour write costs
+# CACHE_WRITE_1H_MULTIPLIER x input instead; Claude Code sessions write almost
+# entirely to the 1-hour cache, so price writes with cache_write_cost().
+# `cache_read` is listed per model because it is no longer a flat 0.1x input.
+# Keys are substring-matched against the model ID (get_model_pricing), first
+# match wins: keep a specific key ("claude-opus-5-5") above the broader one it
+# contains ("claude-opus-5").
+# Haiku 5.5 is priced by prompt length (5x above 100K tokens per request); the
+# registry carries the base tier because totals are not kept per request.
 MODEL_PRICING = {
+    "claude-fable-5-2": {   # cache read 0.025x
+        "input": 8.0,
+        "cache_read": 0.20,
+        "cache_write": 10.0,
+        "output": 40.0,
+    },
+    "claude-fable-5-1": {   # cache read 0.025x
+        "input": 10.0,
+        "cache_read": 0.25,
+        "cache_write": 12.5,
+        "output": 50.0,
+    },
     "claude-fable-5": {
         "input": 10.0,
         "cache_read": 1.0,
         "cache_write": 12.5,
         "output": 50.0,
     },
-    "claude-mythos": {   # Mythos preview / Mythos 5 — Fable-tier pricing
+    "claude-mythos-5-2": {   # same as Fable 5.2
+        "input": 8.0,
+        "cache_read": 0.20,
+        "cache_write": 10.0,
+        "output": 40.0,
+    },
+    "claude-mythos-5-1": {   # same as Fable 5.1
+        "input": 10.0,
+        "cache_read": 0.25,
+        "cache_write": 12.5,
+        "output": 50.0,
+    },
+    "claude-mythos": {   # Mythos preview / Mythos 5
         "input": 10.0,
         "cache_read": 1.0,
         "cache_write": 12.5,
         "output": 50.0,
+    },
+    "claude-opus-5-5": {   # cache read 0.05x
+        "input": 4.0,
+        "cache_read": 0.20,
+        "cache_write": 5.0,
+        "output": 20.0,
     },
     "claude-opus-5": {
         "input": 5.0,
@@ -71,17 +122,29 @@ MODEL_PRICING = {
         "cache_write": 6.25,
         "output": 25.0,
     },
+    "claude-sonnet-5-5": {   # cache read 0.05x
+        "input": 2.0,
+        "cache_read": 0.10,
+        "cache_write": 2.5,
+        "output": 10.0,
+    },
     "claude-sonnet-5": {
-        "input": 3.0,
-        "cache_read": 0.30,
-        "cache_write": 3.75,
-        "output": 15.0,
+        "input": 2.0,
+        "cache_read": 0.20,
+        "cache_write": 2.5,
+        "output": 10.0,
     },
     "claude-sonnet-4-6": {
         "input": 3.0,
         "cache_read": 0.30,
         "cache_write": 3.75,
         "output": 15.0,
+    },
+    "claude-haiku-5-5": {   # prompts up to 100K tokens
+        "input": 0.10,
+        "cache_read": 0.01,
+        "cache_write": 0.125,
+        "output": 0.50,
     },
     "claude-haiku-4-5": {
         "input": 1.0,
@@ -103,11 +166,24 @@ MODEL_PRICING = {
     },
 }
 
+CACHE_WRITE_1H_MULTIPLIER = 2.0
+
 DEFAULT_MODEL_PRICING_KEY = "claude-sonnet-4-6"
 
 # Deterministic aliases for abbreviated model keys used by sniffer logs.
 # Keys are normalized (lowercase alnum only).
 FUZZY_PRICING_ALIASES = {
+    "fable52": "claude-fable-5-2",
+    "fable51": "claude-fable-5-1",
+    "fable5": "claude-fable-5",
+    "fable": "claude-fable-5-2",
+    "mythos52": "claude-mythos-5-2",
+    "mythos51": "claude-mythos-5-1",
+    "mythos": "claude-mythos",
+    "opus55": "claude-opus-5-5",
+    "sonnet55": "claude-sonnet-5-5",
+    "sonnet5": "claude-sonnet-5",
+    "haiku55": "claude-haiku-5-5",
     "claudeopus5": "claude-opus-5",
     "opus5": "claude-opus-5",
     "claudeopus46": "claude-opus-4-6",
@@ -147,6 +223,77 @@ def get_context_limit(model_id: str) -> int:
         if key in model_id:
             return limit
     return DEFAULT_CONTEXT_LIMIT
+
+
+def get_default_auto_compact_window(model_id: str, context_limit: int | None = None) -> int:
+    """Claude Code's default auto-compact window for a model, capped at its context window."""
+    if context_limit is None:
+        context_limit = get_context_limit(model_id)
+    for key, window in MODEL_AUTO_COMPACT_WINDOW.items():
+        if key in (model_id or ""):
+            return min(window, context_limit)
+    return context_limit
+
+
+def split_cache_creation(usage: dict) -> tuple[int, int]:
+    """Split a response's cache-write tokens into (5-minute, 1-hour).
+
+    `usage.cache_creation` carries the per-TTL breakdown. Without it (older
+    transcripts) every write counts as a 5-minute write, as before.
+    """
+    total = usage.get("cache_creation_input_tokens") or 0
+    breakdown = usage.get("cache_creation")
+    one_hour = 0
+    if isinstance(breakdown, dict):
+        one_hour = breakdown.get("ephemeral_1h_input_tokens") or 0
+    one_hour = max(0, min(one_hour, total))
+    return total - one_hour, one_hour
+
+
+USAGE_CACHE_1H = "cache_creation_1h_input_tokens"
+_USAGE_COUNTERS = (
+    "input_tokens",
+    "cache_read_input_tokens",
+    "cache_creation_input_tokens",
+    "output_tokens",
+)
+
+
+def uncounted_usage(counted: dict, message: dict) -> dict:
+    """The part of a transcript message's usage that has not been counted yet.
+
+    Claude Code writes one transcript line per content block, so a response
+    with a thinking block and a tool call is two lines, and each repeats the
+    whole response's usage. Summing every line bills that response twice.
+
+    `counted` is the caller's running record, response ID -> usage already
+    added. The result holds only what this line adds: everything on a
+    response's first line, nothing on a repeat, and the difference if a later
+    line reports more than an earlier one did. It has the token fields of a
+    `usage` dict plus `cache_creation_1h_input_tokens`, the 1-hour share of the
+    cache writes. That share is counted on its own, so a line that only adds
+    the per-TTL breakdown still moves its tokens to the 1-hour rate; the
+    5-minute share is whatever the running totals leave over.
+    Messages without an ID cannot be matched up and count in full.
+    """
+    usage = message.get("usage") or {}
+    now = {name: usage.get(name) or 0 for name in _USAGE_COUNTERS}
+    now[USAGE_CACHE_1H] = split_cache_creation(usage)[1]
+
+    message_id = message.get("id")
+    before = counted.get(message_id, {}) if message_id else {}
+    if message_id:
+        counted[message_id] = {name: max(count, before.get(name, 0)) for name, count in now.items()}
+
+    return {name: max(0, count - before.get(name, 0)) for name, count in now.items()}
+
+
+def cache_write_cost(tokens_total: int, tokens_1h: int, pricing: dict) -> float:
+    """USD cost of cache writes, pricing the 1-hour share at its higher rate."""
+    tokens_1h = max(0, min(tokens_1h, tokens_total))
+    rate_5m = pricing.get("cache_write", pricing["input"] * 1.25)
+    rate_1h = pricing["input"] * CACHE_WRITE_1H_MULTIPLIER
+    return ((tokens_total - tokens_1h) * rate_5m + tokens_1h * rate_1h) / 1_000_000
 
 
 def get_model_pricing(model_id: str) -> dict:

@@ -25,7 +25,7 @@ python3 session-stats.py abc12345 --json
 
 ### Single session report
 
-- **Cost breakdown** — input, cache read, and output token costs by model pricing
+- **Cost breakdown** — input, cache read, cache write, and output token costs by model pricing
 - **Context usage sparkline** — visual chart of context window size over time
 - **Activity** — user messages, turns, compaction count with timestamps, sub-agents spawned, tool errors
 - **Tool usage** — ranked bar chart of which tools were called and how often

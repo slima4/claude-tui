@@ -33,7 +33,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # Pricing per million tokens
-from claude_tui_core.models import MODEL_PRICING
+from claude_tui_core.models import (
+    MODEL_PRICING,
+    uncounted_usage,
+    cache_write_cost,
+)
 from claude_tui_components.utils import format_tokens
 
 # ANSI
@@ -112,11 +116,13 @@ def parse_session(transcript_path):
             "input_total": 0,
             "cache_read_total": 0,
             "cache_creation_total": 0,
+            "cache_creation_1h_total": 0,  # share written to the 1-hour cache
             "output_total": 0,
         },
         "cost": {
             "input": 0.0,
             "cache_read": 0.0,
+            "cache_write": 0.0,
             "output": 0.0,
             "total": 0.0,
         },
@@ -142,6 +148,7 @@ def parse_session(transcript_path):
         return report
 
     subagents = set()
+    counted_usage = {}  # response ID -> usage already added to the totals
 
     for line in lines:
         line = line.strip()
@@ -196,10 +203,14 @@ def parse_session(transcript_path):
                 cache_create_t = usage.get("cache_creation_input_tokens", 0)
                 output_t = usage.get("output_tokens", 0)
 
-                report["tokens"]["input_total"] += input_t
-                report["tokens"]["cache_read_total"] += cache_read_t
-                report["tokens"]["cache_creation_total"] += cache_create_t
-                report["tokens"]["output_total"] += output_t
+                # One transcript line per content block, each repeating the
+                # response's usage: add a response to the totals once.
+                new = uncounted_usage(counted_usage, msg)
+                report["tokens"]["input_total"] += new["input_tokens"]
+                report["tokens"]["cache_read_total"] += new["cache_read_input_tokens"]
+                report["tokens"]["cache_creation_total"] += new["cache_creation_input_tokens"]
+                report["tokens"]["cache_creation_1h_total"] += new["cache_creation_1h_input_tokens"]
+                report["tokens"]["output_total"] += new["output_tokens"]
 
                 context_size = input_t + cache_read_t + cache_create_t + output_t
                 if timestamp:
@@ -289,9 +300,10 @@ def parse_session(transcript_path):
     report["cost"]["cache_read"] = (
         report["tokens"]["cache_read_total"] * pricing["cache_read"] / 1_000_000
     )
-    report["cost"]["cache_write"] = (
-        report["tokens"]["cache_creation_total"]
-        * pricing.get("cache_write", pricing["input"] * 1.25) / 1_000_000
+    report["cost"]["cache_write"] = cache_write_cost(
+        report["tokens"]["cache_creation_total"],
+        report["tokens"]["cache_creation_1h_total"],
+        pricing,
     )
     report["cost"]["output"] = (
         report["tokens"]["output_total"] * pricing["output"] / 1_000_000
@@ -376,6 +388,7 @@ def print_report(report):
     print(f"  {GRAY}{'─' * 40}{RESET}")
     print(f"  Input tokens:      {format_tokens(report['tokens']['input_total']):>10}  {GRAY}${report['cost']['input']:.2f}{RESET}")
     print(f"  Cache read tokens: {format_tokens(report['tokens']['cache_read_total']):>10}  {GRAY}${report['cost']['cache_read']:.2f}{RESET}")
+    print(f"  Cache write tokens:{format_tokens(report['tokens']['cache_creation_total']):>10}  {GRAY}${report['cost']['cache_write']:.2f}{RESET}")
     print(f"  Output tokens:     {format_tokens(report['tokens']['output_total']):>10}  {GRAY}${report['cost']['output']:.2f}{RESET}")
     print(f"  {GRAY}{'─' * 40}{RESET}")
     cost_color = GREEN if report["cost"]["total"] < 1 else YELLOW if report["cost"]["total"] < 5 else RED

@@ -5,7 +5,13 @@ import os
 from datetime import datetime, timezone
 from typing import TypedDict
 
-from .constants import DEFAULT_CONTEXT_LIMIT, get_context_limit
+from .constants import (
+    DEFAULT_CONTEXT_LIMIT,
+    get_auto_compact_window,
+    get_context_limit,
+    widen_for_overshoot,
+    window_from_used_percentage,
+)
 from .debug import debug_log
 
 
@@ -16,6 +22,8 @@ class InputData(TypedDict):
     session_id: str
     context_tokens: int
     context_limit: int
+    auto_compact_window: int
+    model_context_limit: int
     used_percentage: float | None
     cost_usd: float
     duration_ms: int
@@ -51,21 +59,35 @@ def parse_input_data(data: dict) -> InputData:
     ctx = data.get("context_window", {}) or {}
     cost = data.get("cost", {}) or {}
     model = data.get("model", {}) or {}
+    model_id = model.get("id") or ""
+    tokens = ctx.get("total_input_tokens") or 0
+    used_percentage = ctx.get("used_percentage")
+    # The model's own window: Claude Code's figure, or, when it's absent (early
+    # session, or a model this build doesn't report a size for), the registry's,
+    # so 1M models don't fall back to the 200k default.
+    model_limit = ctx.get("context_window_size") or get_context_limit(model_id)
+    # The window the session actually fills is the auto-compact window, 400K by
+    # default on 1M models. Claude Code doesn't send its size, but
+    # used_percentage is measured against it, which settles whether this
+    # session is on the expected window, the full one, or a custom size.
+    expected = get_auto_compact_window(model_id, model_limit)
+    window = window_from_used_percentage(tokens, used_percentage, expected, model_limit)
     return {
         "model": model.get("display_name", "unknown"),
-        "cwd": os.path.basename(data.get("workspace", {}).get("current_dir", "")),
-        "transcript_path": data.get("transcript_path", ""),
-        "session_id": data.get("session_id", "")[:8],
+        "cwd": os.path.basename((data.get("workspace") or {}).get("current_dir") or ""),
+        "transcript_path": data.get("transcript_path") or "",
+        "session_id": (data.get("session_id") or "")[:8],
         # context_window.total_input_tokens already = input + cache_creation +
         # cache_read (output excluded), matching used_percentage's formula.
-        "context_tokens": ctx.get("total_input_tokens") or 0,
-        # Prefer Claude Code's own window size; when it's absent (early session,
-        # or a model this Claude Code build doesn't report a size for) resolve
-        # from the model ID so 1M models don't fall back to the 200k default.
-        "context_limit": ctx.get("context_window_size") or get_context_limit(model.get("id", "")),
-        # Claude's own input-only percentage; None early in a session and
-        # right after /compact, so callers fall back to tokens/limit.
-        "used_percentage": ctx.get("used_percentage"),
+        "context_tokens": tokens,
+        "context_limit": window,
+        # What a segment of this session is expected to compact in, before the
+        # percentage has its say; used for the segments that already ended.
+        "auto_compact_window": expected,
+        "model_context_limit": model_limit,
+        # Claude's own whole-number percentage of the auto-compact window; None
+        # early in a session and right after /compact.
+        "used_percentage": used_percentage,
         "cost_usd": cost.get("total_cost_usd") or 0.0,
         "duration_ms": cost.get("total_duration_ms") or 0,
         "usage": _build_usage_from_rate_limits(data.get("rate_limits", {})),
@@ -94,6 +116,8 @@ def _new_metrics():
         "turns_since_compact": 0,
         "context_at_last_compact": 0,
         "_pre_compact_ctx": 0,
+        "_segment_peak": 0,   # largest context since the last compaction
+        "_segment_limit": 0,  # window of the segment that ended at that compaction
     }
 
 
@@ -130,7 +154,7 @@ def _update_turn_state(obj, result):
         result["current_turn_file_edits"] = {}
 
 
-def _update_usage_metrics(obj, result, context_limit):
+def _update_usage_metrics(obj, result):
     if obj.get("type") != "assistant" or "message" not in obj or "usage" not in obj["message"]:
         return
     usage = obj["message"]["usage"]
@@ -141,12 +165,13 @@ def _update_usage_metrics(obj, result, context_limit):
     keys_ctx = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"]
     ctx_snapshot = sum(usage.get(k, 0) for k in keys_ctx)
     result["_pre_compact_ctx"] = ctx_snapshot
+    result["_segment_peak"] = max(result["_segment_peak"], ctx_snapshot)
     if result["context_at_last_compact"] == -1:
         result["context_at_last_compact"] = ctx_snapshot
         if result["compact_count"] > 0 and result.get("_ctx_before_compact", 0) > 0:
             pre = result["_ctx_before_compact"]
             cache_r = usage.get("cache_read_input_tokens", 0)
-            headroom = max(0, context_limit - pre)
+            headroom = max(0, result["_segment_limit"] - pre)
             summary = max(0, ctx_snapshot - cache_r)
             result["tokens_wasted"] += headroom + summary
     turn = result["turn_count"]
@@ -159,13 +184,17 @@ def _update_usage_metrics(obj, result, context_limit):
         result["context_history"].append(out_tok)
 
 
-def _apply_compaction_state(obj, result, context_limit):
+def _apply_compaction_state(obj, result, segment_window, model_limit):
     if not _is_compaction_entry(obj):
         return
     result["compact_count"] += 1
     result["context_history"].append(None)
     result["_ctx_before_compact"] = result["_pre_compact_ctx"]
-    result["total_context_built"] += context_limit
+    # Budget of the segment that just ended: the window it was expected to
+    # compact in, or the model's full window when it clearly ran past that.
+    result["_segment_limit"] = widen_for_overshoot(segment_window, model_limit, result["_segment_peak"])
+    result["_segment_peak"] = 0
+    result["total_context_built"] += result["_segment_limit"]
     result["turns_since_compact"] = 0
     result["context_at_last_compact"] = -1
     result["context_per_turn"] = []
@@ -230,9 +259,17 @@ def _update_tool_errors(obj, result):
                 result["tool_errors"] += 1
 
 
-def parse_transcript(transcript_path, context_limit=None):
+def parse_transcript(transcript_path, context_limit=None, model_context_limit=None):
+    """Collect the analytics the status line input does not carry.
+
+    `context_limit` is the window finished segments are measured against (the
+    session's auto-compact window). Given `model_context_limit`, a segment that
+    clearly outgrew it is measured against the model's window instead.
+    """
     if context_limit is None:
         context_limit = DEFAULT_CONTEXT_LIMIT
+    if model_context_limit is None:
+        model_context_limit = context_limit
     result = _new_metrics()
     try:
         with open(transcript_path, "r") as f:
@@ -244,8 +281,8 @@ def parse_transcript(transcript_path, context_limit=None):
     active_subagents = set()
     for obj in _iter_json_objects(lines):
         _update_turn_state(obj, result)
-        _update_usage_metrics(obj, result, context_limit)
-        _apply_compaction_state(obj, result, context_limit)
+        _update_usage_metrics(obj, result)
+        _apply_compaction_state(obj, result, context_limit, model_context_limit)
         _update_tool_activity(obj, result, active_subagents)
         _update_tool_errors(obj, result)
 

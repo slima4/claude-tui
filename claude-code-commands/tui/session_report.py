@@ -5,7 +5,7 @@ import sys
 import os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lib import (parse_transcript, get_pricing, calc_cost, format_duration,
-                 format_tokens, get_transcript_path, get_context_limit)
+                 format_tokens, get_transcript_path)
 
 
 def main():
@@ -15,7 +15,7 @@ def main():
         sys.exit(1)
 
     r = parse_transcript(path)
-    ctx_limit = get_context_limit(r["model"])
+    ctx_limit = r["context_limit"]
     pricing = get_pricing(r["model"])
     cost = calc_cost(r["tokens"], pricing)
     duration = format_duration(r["start_time"], r["end_time"])
@@ -25,7 +25,7 @@ def main():
     turns_left = "n/a"
     if r["turns_since_compact"] >= 2 and r["last_context"] > 0:
         growth = r["last_context"] / max(r["turns_since_compact"], 1)
-        remaining = ctx_limit - r["last_context"]
+        remaining = max(0, ctx_limit - r["last_context"])
         if growth > 0:
             turns_left = str(int(remaining / growth))
 

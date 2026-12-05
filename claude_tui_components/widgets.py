@@ -117,7 +117,12 @@ def build_progress_bar(ratio, length=20, threshold=None, pct_label=""):
         pct_color = ORANGE
     else:
         pct_color = RED
-    pct_value = int(ratio * 100)
+    # Whole percent, rounded down; the nudge keeps a float like 0.58 * 100
+    # (57.999...) from showing as one less than the figure it came from. It is
+    # sized for float error only, and a bar that is not full never reads 100%.
+    pct_value = int(ratio * 100 + 1e-9)
+    if ratio < 1.0:
+        pct_value = min(pct_value, 99)
     if pct_label:
         pct_text = f"{pct_label} {pct_value:>2}%"
     else:

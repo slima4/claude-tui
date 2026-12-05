@@ -32,6 +32,7 @@ from .formatting import (  # noqa: E402
     format_api_status,
     format_usage_session,
     format_usage_weekly,
+    format_usage_scoped,
 )
 
 
@@ -223,6 +224,8 @@ def _build_usage_cache(data):
         "five_hour": data.get("five_hour", {}),
         "seven_day": data.get("seven_day", {}),
         "seven_day_sonnet": data.get("seven_day_sonnet", {}),
+        # Every limit the plan enforces, including the ones scoped to a model.
+        "limits": [item for item in (data.get("limits") or []) if isinstance(item, dict)],
         "extra_usage": data.get("extra_usage", {}),
         "retry_count": 0,
         "retry_after": 0,

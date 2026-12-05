@@ -3,6 +3,7 @@ claude_tui_core — shared domain logic layer.
 
 Each sub-module has a single responsibility (SRP):
   models   — Anthropic model registry (pricing, context windows)
+  context_window — the window a session really fills (auto-compact window)
   network  — External HTTP communication (status page, OAuth usage)
   settings — Config file loading with hot-reload
 """
@@ -12,8 +13,17 @@ from .models import (
     DEFAULT_CONTEXT_LIMIT,
     COMPACT_BUFFER,
     get_context_limit,
+    get_default_auto_compact_window,
     get_model_pricing,
     get_model_pricing_fuzzy,
+    split_cache_creation,
+    uncounted_usage,
+    cache_write_cost,
+)
+from .context_window import (
+    get_auto_compact_window,
+    widen_for_overshoot,
+    window_from_used_percentage,
 )
 from .settings import load_settings, get_setting, reset_settings_cache
 from .network import (
@@ -24,6 +34,7 @@ from .formatting import (
     format_api_status,
     format_usage_session,
     format_usage_weekly,
+    format_usage_scoped,
 )
 
 __all__ = [
@@ -32,8 +43,15 @@ __all__ = [
     "DEFAULT_CONTEXT_LIMIT",
     "COMPACT_BUFFER",
     "get_context_limit",
+    "get_default_auto_compact_window",
+    "get_auto_compact_window",
+    "widen_for_overshoot",
+    "window_from_used_percentage",
     "get_model_pricing",
     "get_model_pricing_fuzzy",
+    "split_cache_creation",
+    "uncounted_usage",
+    "cache_write_cost",
     "load_settings",
     "get_setting",
     "reset_settings_cache",
@@ -42,4 +60,5 @@ __all__ = [
     "fetch_usage",
     "format_usage_session",
     "format_usage_weekly",
+    "format_usage_scoped",
 ]

@@ -54,6 +54,18 @@ jobs:
         if: ${{ !cancelled() }}
         run: PYTHONPATH=. python3 test_claudetui.py -v
 
+      - name: core
+        if: ${{ !cancelled() }}
+        run: PYTHONPATH=. python3 claude_tui_core/test_core.py -v
+
+      - name: components
+        if: ${{ !cancelled() }}
+        run: PYTHONPATH=. python3 claude_tui_components/test_components.py -v
+
+      - name: commands
+        if: ${{ !cancelled() }}
+        run: PYTHONPATH=. python3 claude-code-commands/tui/test_lib.py -v
+
       - name: syntax check
         if: ${{ !cancelled() }}
         run: |

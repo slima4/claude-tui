@@ -13,8 +13,11 @@ from claude_tui_core.models import (
     MODEL_CONTEXT_WINDOW, 
     DEFAULT_CONTEXT_LIMIT, 
     COMPACT_BUFFER, 
-    get_context_limit
+    get_context_limit,
+    uncounted_usage,
+    cache_write_cost,
 )
+from claude_tui_core.context_window import get_auto_compact_window, widen_for_overshoot
 CONTEXT_LIMIT = DEFAULT_CONTEXT_LIMIT  # backward compat
 from claude_tui_core.settings import (
     load_settings, 
@@ -100,7 +103,9 @@ def parse_transcript(path):
         "turns": 0, "responses": 0,
         "compact_count": 0, "compact_events": [], "tokens_wasted": 0, "total_context_built": 0,
         "system_prompt_tokens": 0,
-        "tokens": {"input": 0, "cache_read": 0, "cache_creation": 0, "output": 0},
+        # cache_creation counts every cache write; cache_creation_1h is the
+        # share written to the 1-hour cache, which is priced higher.
+        "tokens": {"input": 0, "cache_read": 0, "cache_creation": 0, "cache_creation_1h": 0, "output": 0},
         "context_history": [], "per_response": [], "context_per_turn": {},
         "tool_counts": Counter(), "tool_errors": 0, "tool_error_details": [],
         "files_read": Counter(), "files_edited": Counter(),
@@ -130,7 +135,15 @@ def parse_transcript(path):
     except (FileNotFoundError, PermissionError):
         return r
 
-    context_limit = DEFAULT_CONTEXT_LIMIT  # resolved when model is detected
+    # `model_limit` is the model's own window. `window` is where the session
+    # is expected to compact (Claude Code's auto-compact window), which is what
+    # every bar and the waste model measure against. Both resolve once the
+    # model is known.
+    model_limit = DEFAULT_CONTEXT_LIMIT
+    window = DEFAULT_CONTEXT_LIMIT
+    segment_peak = 0  # largest context seen since the last compaction
+    snapshot_limit = None  # window of the last finished segment that had a response
+    counted_usage = {}  # response ID -> usage already added to the totals
     subagents = set()
     agent_labels = {}  # tool_use_id -> description
     current_turn = 0
@@ -154,7 +167,8 @@ def parse_transcript(path):
         if not r["model"] and etype == "assistant" and "message" in obj:
             r["model"] = obj["message"].get("model", "")
             if r["model"]:
-                context_limit = get_context_limit(r["model"])
+                model_limit = get_context_limit(r["model"])
+                window = get_auto_compact_window(r["model"], model_limit)
 
         # User turns
         if etype == "user" and not obj.get("isMeta"):
@@ -353,12 +367,17 @@ def parse_transcript(path):
                 cache_r = usage.get("cache_read_input_tokens", 0)
                 cache_c = usage.get("cache_creation_input_tokens", 0)
                 out_t = usage.get("output_tokens", 0)
-                r["tokens"]["input"] += inp_t
-                r["tokens"]["cache_read"] += cache_r
-                r["tokens"]["cache_creation"] += cache_c
-                r["tokens"]["output"] += out_t
+                # A response spans one transcript line per content block, each
+                # repeating its usage: add it to the totals only once.
+                new = uncounted_usage(counted_usage, msg)
+                r["tokens"]["input"] += new["input_tokens"]
+                r["tokens"]["cache_read"] += new["cache_read_input_tokens"]
+                r["tokens"]["cache_creation"] += new["cache_creation_input_tokens"]
+                r["tokens"]["cache_creation_1h"] += new["cache_creation_1h_input_tokens"]
+                r["tokens"]["output"] += new["output_tokens"]
                 ctx = inp_t + cache_r + cache_c + out_t
                 last_context = ctx
+                segment_peak = max(segment_peak, ctx)
                 if context_at_last_compact == -1:
                     context_at_last_compact = ctx
                     # Detect system prompt from first post-compaction cache_read
@@ -371,7 +390,7 @@ def parse_transcript(path):
                         evt["system_prompt"] = cache_r
                         pre = evt["context_before"]
                         if pre > 0:
-                            headroom = max(0, context_limit - pre)
+                            headroom = max(0, evt["limit"] - pre)
                             summary = max(0, ctx - cache_r)  # rebuild minus system prompt
                             r["tokens_wasted"] += headroom + summary
                 # Track per-turn context (last snapshot per turn wins)
@@ -387,12 +406,19 @@ def parse_transcript(path):
         if (etype == "summary" or
                 (etype == "system" and obj.get("subtype") == "compact_boundary")):
             r["compact_count"] += 1
-            r["total_context_built"] += context_limit  # full window budget per segment
+            # Budget of the segment that just ended: its window, or the model's
+            # full window when the segment clearly ran past that.
+            segment_limit = widen_for_overshoot(window, model_limit, segment_peak)
+            if segment_peak > 0:
+                snapshot_limit = segment_limit
+            segment_peak = 0
+            r["total_context_built"] += segment_limit
             r["context_history"].append(None)
             r["event_log"].append((ts, f"⚡ compaction #{r['compact_count']}"))
             r["compact_events"].append({
                 "turn": current_turn,
                 "context_before": last_context,
+                "limit": segment_limit,
                 "turns_since_last": r["turns_since_compact"],
             })
             r["turns_since_compact"] = 0
@@ -411,7 +437,13 @@ def parse_transcript(path):
         r["event_log"] = r["event_log"][-max_log:]
     else:
         r["event_log"] = r["event_log"][-8:]  # invalid config, fallback
-    r["context_limit"] = context_limit
+    if segment_peak == 0 and snapshot_limit is not None:
+        # Nothing has arrived since the last compaction, so the context shown
+        # is still the snapshot from before it: keep that segment's window.
+        r["context_limit"] = snapshot_limit
+    else:
+        r["context_limit"] = widen_for_overshoot(window, model_limit, segment_peak)
+    r["model_context_limit"] = model_limit
     return r
 
 # ── Formatting helpers ────────────────────────────────────────────────
@@ -426,7 +458,7 @@ def get_pricing(model):
 def calc_cost(tokens, pricing):
     c_input = tokens["input"] * pricing["input"] / 1_000_000
     c_cache_read = tokens["cache_read"] * pricing["cache_read"] / 1_000_000
-    c_cache_write = tokens["cache_creation"] * pricing.get("cache_write", pricing["input"] * 1.25) / 1_000_000
+    c_cache_write = cache_write_cost(tokens["cache_creation"], tokens.get("cache_creation_1h", 0), pricing)
     c_output = tokens["output"] * pricing["output"] / 1_000_000
     return {"input": c_input, "cache_read": c_cache_read, "cache_write": c_cache_write,
             "output": c_output, "total": c_input + c_cache_read + c_cache_write + c_output}

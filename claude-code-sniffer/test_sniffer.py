@@ -115,6 +115,27 @@ class TestCalcCost(unittest.TestCase):
     def test_empty_usage(self):
         self.assertEqual(_calc_cost({}, "claude-opus-4-6"), 0.0)
 
+    def test_cache_write_priced_by_ttl(self):
+        usage = {
+            "input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 1_000_000,
+            "output_tokens": 0,
+        }
+        # No per-TTL breakdown: the 5-minute rate, 1.25x input.
+        self.assertAlmostEqual(_calc_cost(usage, "claude-opus-4-6"), 6.25)
+        # Claude Code writes to the 1-hour cache, billed at 2x input.
+        usage["cache_creation"] = {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 1_000_000}
+        self.assertAlmostEqual(_calc_cost(usage, "claude-opus-4-6"), 10.0)
+        self.assertAlmostEqual(_calc_cost(usage, "claude-fable-5-2"), 16.0)
+
+    def test_newest_models_use_their_own_rates(self):
+        usage = {"input_tokens": 1_000_000, "output_tokens": 1_000_000}
+        self.assertAlmostEqual(_calc_cost(usage, "claude-fable-5-2"), 8.0 + 40.0)
+        self.assertAlmostEqual(_calc_cost(usage, "claude-fable-5"), 10.0 + 50.0)
+        self.assertAlmostEqual(_calc_cost(usage, "claude-opus-5-5"), 4.0 + 20.0)
+        self.assertAlmostEqual(_calc_cost(usage, "claude-haiku-5-5"), 0.10 + 0.50)
+
 
 # ── Request summarizer ────────────────────────────────────────────
 

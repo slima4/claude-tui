@@ -61,6 +61,16 @@ class TestWidgets(unittest.TestCase):
         bar_1 = build_progress_bar(1.0, length=10)
         self.assertTrue("100%" in bar_1)
 
+    def test_progress_bar_label_keeps_whole_percentages(self):
+        # 29, 57 and 58 over 100 land a hair below the integer in floating point.
+        for pct in range(101):
+            bar = build_progress_bar(pct / 100.0, 20, pct_label="W")
+            self.assertIn(f"W {pct:>2}%", bar, pct)
+        # Still rounds down, so a bar that is not full never reads as 100%.
+        for almost in (0.999, 0.999999999, 1 - 1e-12):
+            self.assertIn(" 99%", build_progress_bar(almost, 20), almost)
+        self.assertIn("100%", build_progress_bar(1.0, 20))
+
     def test_build_sparkline_tail_mode(self):
         values = [1, 2, 3, None, 5, 6]
         spark = build_sparkline(values, width=10, mode="tail")

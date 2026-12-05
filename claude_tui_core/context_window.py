@@ -1,0 +1,165 @@
+"""
+Effective context window: how much a Claude Code session fills before it compacts.
+
+A model's context window (1M on current models) is only the upper bound. Claude
+Code compacts when the conversation approaches its *auto-compact window*, which
+defaults to 400K on those models and which the user can change. Bars, compaction
+ETAs and the waste model have to measure against that window: against the
+model's 1M, a session about to compact at 367K reads as 37% full.
+"""
+
+import json
+import os
+import re
+
+from .models import get_context_limit, get_default_auto_compact_window
+
+MIN_AUTO_COMPACT_WINDOW = 100_000
+AUTO_COMPACT_WINDOW_ENV = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
+
+# A session can run past its auto-compact window: one large turn overshoots it
+# just before compaction, and some sessions (resumed past the window, started by
+# an older Claude Code) are really on the model's full window. Only a clear
+# overshoot is read as the second case.
+_OVERSHOOT = 1.25
+_MIN_PCT_FOR_ESTIMATE = 5
+
+_SETTINGS_CACHE = {}
+_SETTINGS_KEY = None
+
+
+def _claude_settings_path():
+    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+    return os.path.join(base, "settings.json")
+
+
+def _load_claude_settings():
+    """Claude Code's own user settings, re-read when the file changes."""
+    global _SETTINGS_CACHE, _SETTINGS_KEY
+    path = _claude_settings_path()
+    try:
+        key = (path, os.path.getmtime(path))
+        if key != _SETTINGS_KEY:
+            with open(path, "r") as f:
+                data = json.load(f)
+            _SETTINGS_CACHE = data if isinstance(data, dict) else {}
+            _SETTINGS_KEY = key
+    except (OSError, ValueError):
+        _SETTINGS_CACHE, _SETTINGS_KEY = {}, None
+    return _SETTINGS_CACHE
+
+
+def parse_token_count(value):
+    """Parse a token count: 200000, "200000", "200k", "1M". None when unusable."""
+    if isinstance(value, bool):
+        return None
+    scale = 1
+    if isinstance(value, str):
+        value = value.strip().lower().replace(",", "").replace("_", "")
+        if value.endswith("k"):
+            scale, value = 1_000, value[:-1]
+        elif value.endswith("m"):
+            scale, value = 1_000_000, value[:-1]
+    elif not isinstance(value, (int, float)):
+        return None
+    try:
+        count = int(float(value) * scale)
+    except (ValueError, OverflowError):  # not a number, or inf/nan
+        return None
+    return count if count > 0 else None
+
+
+def _settings_model_name(model_id):
+    """A model ID as settings name it: no `[1m]`-style tag, no release date."""
+    name = re.sub(r"\[[^\]]*\]$", "", (model_id or "").strip())
+    return re.sub(r"-\d{8}$", "", name)
+
+
+def configured_auto_compact_window(model_id):
+    """The auto-compact window the user set, or None when the session is on the default.
+
+    Follows Claude Code's precedence: the environment variable, then the
+    per-model entry `/autocompact` saves under `modelSettings`, then the
+    top-level `autoCompactWindow`. Only user settings are read; a window set
+    for one launch or in project and managed settings is not visible here.
+    """
+    settings = _load_claude_settings()
+    env_value = os.environ.get(AUTO_COMPACT_WINDOW_ENV)
+    if env_value is None and isinstance(settings.get("env"), dict):
+        env_value = settings["env"].get(AUTO_COMPACT_WINDOW_ENV)
+    from_env = parse_token_count(env_value)
+    if from_env is not None:
+        # Claude Code raises a too-small value to its minimum instead of ignoring it.
+        return max(from_env, MIN_AUTO_COMPACT_WINDOW)
+
+    per_model = settings.get("modelSettings")
+    if isinstance(per_model, dict) and model_id:
+        # Entries are saved under the model's canonical name, while the live
+        # ID may carry a date or [1m] suffix. The names must be equal: an entry
+        # for claude-opus-5 says nothing about claude-opus-5-5.
+        name = _settings_model_name(model_id)
+        for key, entry in per_model.items():
+            if not isinstance(key, str) or _settings_model_name(key) != name:
+                continue
+            if isinstance(entry, dict) and "autoCompactWindow" in entry:
+                if entry["autoCompactWindow"] == "auto":
+                    return None
+                saved = parse_token_count(entry["autoCompactWindow"])
+                if saved is not None and saved >= MIN_AUTO_COMPACT_WINDOW:
+                    return saved
+
+    top_level = parse_token_count(settings.get("autoCompactWindow"))
+    if top_level is not None and top_level >= MIN_AUTO_COMPACT_WINDOW:
+        return top_level
+    return None
+
+
+def get_auto_compact_window(model_id, context_limit=None):
+    """The window a session on this model is expected to compact in.
+
+    The user's setting when there is one, else Claude Code's default for the
+    model, and never more than the model's own context window.
+    """
+    if context_limit is None:
+        context_limit = get_context_limit(model_id or "")
+    window = configured_auto_compact_window(model_id or "")
+    if window is None:
+        window = get_default_auto_compact_window(model_id or "", context_limit)
+    return min(window, context_limit) if context_limit > 0 else window
+
+
+def widen_for_overshoot(window, context_limit, peak_tokens):
+    """Fall back to the model's window once a session has clearly outgrown `window`."""
+    if window < context_limit and peak_tokens > window * _OVERSHOOT:
+        return context_limit
+    return window
+
+
+def window_from_used_percentage(tokens, used_percentage, expected, context_limit):
+    """Resolve the window a live session is on from Claude Code's own percentage.
+
+    The status line input reports `used_percentage` as input tokens over the
+    session's auto-compact window (Claude Code 2.1.336+; over the full context
+    window before that). It is a whole number, so it cannot give the window
+    exactly, but it can confirm one: the expected window first, then the
+    model's full window. A window set for one launch matches neither, and is
+    estimated from the percentage instead.
+    """
+    if isinstance(used_percentage, bool) or not isinstance(used_percentage, (int, float)):
+        return expected
+    if not tokens or used_percentage <= 0:
+        return expected
+
+    def fits(window):
+        return window > 0 and abs(tokens * 100 / window - used_percentage) < 1
+
+    for candidate in (expected, context_limit):
+        if fits(candidate):
+            return candidate
+    if used_percentage >= 100 and tokens >= expected:
+        return expected  # a full bar says the window is no larger, not how large
+    if used_percentage < _MIN_PCT_FOR_ESTIMATE:
+        return expected  # one point of rounding is too much of so small a figure
+    estimate = int(round(tokens * 100 / used_percentage / 10_000)) * 10_000
+    estimate = max(MIN_AUTO_COMPACT_WINDOW, estimate)
+    return min(estimate, context_limit) if context_limit > 0 else estimate

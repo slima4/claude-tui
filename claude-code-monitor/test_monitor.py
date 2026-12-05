@@ -11,10 +11,19 @@ import sys
 import tempfile
 import unittest
 
+# Resolve auto-compact windows from Claude Code's defaults, not from whatever
+# this machine's own Claude Code settings or environment happen to say.
+_ISOLATED_CONFIG = tempfile.TemporaryDirectory(prefix="claudetui-test-")
+os.environ["CLAUDE_CONFIG_DIR"] = _ISOLATED_CONFIG.name
+os.environ.pop("CLAUDE_CODE_AUTO_COMPACT_WINDOW", None)
+
 # Import from lib and chart modules directly
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from lib import CONTEXT_LIMIT, DEFAULT_CONTEXT_LIMIT, get_context_limit, format_tokens, parse_transcript
+from lib import (
+    CONTEXT_LIMIT, DEFAULT_CONTEXT_LIMIT, MODEL_PRICING,
+    calc_cost, get_context_limit, format_tokens, parse_transcript,
+)
 from chart import _build_segments, _render_horizontal_chart, _render_vertical_chart
 
 # Strip ANSI escape codes for assertion comparisons
@@ -448,6 +457,164 @@ class TestParseTranscript(unittest.TestCase):
 
     def _make_user_turn(self, turn=1):
         return {"type": "human", "turn_number": turn}
+
+    def _with_model(self, entry, model):
+        entry["message"]["model"] = model
+        return entry
+
+    def test_window_is_the_auto_compact_window(self):
+        """A 1M model fills a 400K window by default; that is what the bar measures."""
+        entries = [
+            self._make_user_turn(1),
+            self._with_model(self._make_assistant_usage(input_t=230_000, turn=1), "claude-fable-5-2"),
+        ]
+        path = self._write_jsonl(entries)
+        try:
+            r = parse_transcript(path)
+            self.assertEqual(r["context_limit"], 400_000)
+            self.assertEqual(r["model_context_limit"], 1_000_000)
+        finally:
+            os.unlink(path)
+
+    def test_window_widens_once_the_session_outgrows_it(self):
+        """A session well past 400K is on the model's full window (resumed, or set that way)."""
+        entries = [
+            self._make_user_turn(1),
+            self._with_model(self._make_assistant_usage(input_t=610_000, turn=1), "claude-fable-5-2"),
+        ]
+        path = self._write_jsonl(entries)
+        try:
+            self.assertEqual(parse_transcript(path)["context_limit"], 1_000_000)
+        finally:
+            os.unlink(path)
+
+    def test_each_segment_keeps_the_window_it_ran_in(self):
+        """Headroom is measured against a segment's own window, not the current one."""
+        entries = [
+            self._make_user_turn(1),
+            self._with_model(self._make_assistant_usage(input_t=640_000, turn=1), "claude-fable-5-2"),
+            self._make_compaction(),
+            self._make_user_turn(2),
+            self._with_model(self._make_assistant_usage(input_t=60_000, turn=2), "claude-fable-5-2"),
+            self._make_user_turn(3),
+            self._with_model(self._make_assistant_usage(input_t=367_000, turn=3), "claude-fable-5-2"),
+            self._make_compaction(),
+            self._make_user_turn(4),
+            self._with_model(self._make_assistant_usage(input_t=50_000, turn=4), "claude-fable-5-2"),
+        ]
+        path = self._write_jsonl(entries)
+        try:
+            r = parse_transcript(path)
+            first, second = r["compact_events"]
+            self.assertEqual(first["limit"], 1_000_000)
+            self.assertEqual(second["limit"], 400_000)
+            self.assertEqual(r["context_limit"], 400_000)
+            self.assertEqual(r["total_context_built"], 1_400_000)
+            segs, _ = _build_segments(r, r["context_limit"])
+            self.assertEqual(segs[0]["headroom"], 1_000_000 - 640_000)
+            self.assertEqual(segs[1]["headroom"], 400_000 - 367_000)
+            # A segment larger than the current window stretches the chart's
+            # scale; no bar is drawn wider than the chart.
+            segs, n_comp = _build_segments(r, r["context_limit"])
+            lines = [strip_ansi(line) for line in _render_horizontal_chart(segs, n_comp, 100, r["context_limit"])]
+            self.assertTrue(all(len(line) <= 100 for line in lines), max(lines, key=len))
+            # Each finished segment is labelled with its own window.
+            self.assertTrue(any(line.rstrip().endswith("1.0M") for line in lines))
+            self.assertTrue(any(line.rstrip().endswith("400.0k") for line in lines))
+            vertical = [strip_ansi(line) for line in _render_vertical_chart(segs, n_comp, 100, 30, r["context_limit"])]
+            self.assertTrue(any("1.0M" in line for line in vertical))
+        finally:
+            os.unlink(path)
+
+    def test_response_split_over_several_lines_is_counted_once(self):
+        """Claude Code writes a line per content block, each repeating the usage."""
+        def block(msg_id, kind):
+            entry = self._make_assistant_usage(input_t=10, cache_r=100_000, cache_c=2_000, output_t=500, turn=1)
+            entry["message"]["id"] = msg_id
+            entry["message"]["model"] = "claude-fable-5-2"
+            entry["message"]["content"] = [{"type": kind}]
+            return entry
+        entries = [
+            self._make_user_turn(1),
+            block("msg_1", "thinking"), block("msg_1", "text"), block("msg_1", "tool_use"),
+            block("msg_2", "text"),
+        ]
+        path = self._write_jsonl(entries)
+        try:
+            r = parse_transcript(path)
+            self.assertEqual(r["tokens"]["cache_read"], 200_000)
+            self.assertEqual(r["tokens"]["cache_creation"], 4_000)
+            self.assertEqual(r["tokens"]["output"], 1_000)
+            self.assertEqual(r["tokens"]["input"], 20)
+            # The context size is a snapshot, not a sum: unaffected.
+            self.assertEqual(r["last_context"], 102_510)
+        finally:
+            os.unlink(path)
+
+    def test_snapshot_before_a_compaction_keeps_its_own_window(self):
+        """Until a response follows a compaction, the context shown is the old
+        segment's, and so is the window it is measured against."""
+        entries = [
+            self._make_user_turn(1),
+            self._with_model(self._make_assistant_usage(input_t=640_000, turn=1), "claude-fable-5-2"),
+            self._make_compaction(),
+        ]
+        path = self._write_jsonl(entries)
+        try:
+            r = parse_transcript(path)
+            self.assertEqual(r["last_context"], 640_000)
+            self.assertEqual(r["context_limit"], 1_000_000)
+        finally:
+            os.unlink(path)
+        # The next response starts an ordinary 400K segment.
+        entries += [self._make_user_turn(2),
+                    self._with_model(self._make_assistant_usage(input_t=50_000, turn=2), "claude-fable-5-2")]
+        path = self._write_jsonl(entries)
+        try:
+            r = parse_transcript(path)
+            self.assertEqual((r["last_context"], r["context_limit"]), (50_000, 400_000))
+            # On a chart stretched to the 1M segment, the 50K one keeps a row.
+            segs, n_comp = _build_segments(r, r["context_limit"])
+            def cells(segments):
+                chart = _render_vertical_chart(segments, n_comp, 100, 30, r["context_limit"])
+                return sum(strip_ansi(line).count(ch) for line in chart for ch in "█▒▓░")
+            self.assertGreater(cells(segs), cells(segs[:1]))
+            # ...drawn as its largest part, not always as useful tokens.
+            tiny = {"peak": 30_000, "system": 14_000, "summary": 16_000, "useful": 0, "headroom": 0, "active": True}
+            def count(segments, ch):
+                chart = _render_vertical_chart(segments, n_comp, 100, 30, r["context_limit"])
+                return sum(strip_ansi(line).count(ch) for line in chart)
+            self.assertEqual(count([segs[0], tiny], "█"), count([segs[0]], "█"))
+            self.assertGreater(count([segs[0], tiny], "▓"), count([segs[0]], "▓"))
+        finally:
+            os.unlink(path)
+        # Two compactions in a row (a manual one right after an automatic one):
+        # the snapshot still belongs to the last segment that had a response.
+        entries = entries[:3] + [self._make_compaction()]
+        path = self._write_jsonl(entries)
+        try:
+            r = parse_transcript(path)
+            self.assertEqual([e["limit"] for e in r["compact_events"]], [1_000_000, 400_000])
+            self.assertEqual((r["last_context"], r["context_limit"]), (640_000, 1_000_000))
+        finally:
+            os.unlink(path)
+
+    def test_cache_writes_split_by_ttl(self):
+        """1-hour cache writes are tracked apart, since they cost 2x input, not 1.25x."""
+        hour = self._with_model(self._make_assistant_usage(cache_c=1_000_000, turn=1), "claude-fable-5-2")
+        hour["message"]["usage"]["cache_creation"] = {
+            "ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 1_000_000,
+        }
+        short = self._with_model(self._make_assistant_usage(cache_c=1_000_000, turn=2), "claude-fable-5-2")
+        path = self._write_jsonl([self._make_user_turn(1), hour, self._make_user_turn(2), short])
+        try:
+            r = parse_transcript(path)
+            self.assertEqual(r["tokens"]["cache_creation"], 2_000_000)
+            self.assertEqual(r["tokens"]["cache_creation_1h"], 1_000_000)
+            cost = calc_cost(r["tokens"], MODEL_PRICING["claude-fable-5-2"])
+            self.assertAlmostEqual(cost["cache_write"], 16.0 + 10.0)
+        finally:
+            os.unlink(path)
 
     def test_basic_no_compaction(self):
         """Simple session, no compactions — 100% efficiency."""

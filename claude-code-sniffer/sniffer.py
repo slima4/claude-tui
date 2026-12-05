@@ -28,7 +28,12 @@ import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 
-from claude_tui_core.models import MODEL_PRICING, get_model_pricing_fuzzy as _match_pricing
+from claude_tui_core.models import (
+    MODEL_PRICING,
+    get_model_pricing_fuzzy as _match_pricing,
+    split_cache_creation,
+    cache_write_cost,
+)
 
 # ── Constants ────────────────────────────────────────────────────────
 
@@ -195,12 +200,12 @@ def _calc_cost(usage, model_id):
     cache_r = usage.get("cache_read_input_tokens", 0)
     cache_w = usage.get("cache_creation_input_tokens", 0)
     output_t = usage.get("output_tokens", 0)
+    # Cache writes to the 1-hour cache cost more than 5-minute ones.
     return (
         input_t * pricing["input"]
         + cache_r * pricing["cache_read"]
-        + cache_w * pricing["cache_write"]
         + output_t * pricing["output"]
-    ) / 1_000_000
+    ) / 1_000_000 + cache_write_cost(cache_w, split_cache_creation(usage)[1], pricing)
 
 
 # ── Request/Response Summarizers ─────────────────────────────────────
