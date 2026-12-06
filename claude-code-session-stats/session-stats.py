@@ -10,8 +10,9 @@ Usage:
     # Analyze the most recent session
     python3 session-stats.py
 
-    # Analyze a specific session by ID
+    # Analyze a specific session by ID, or a transcript file
     python3 session-stats.py abc12345
+    python3 session-stats.py ~/.claude/projects/-Users-me-app/abc12345-....jsonl
 
     # Analyze a specific project
     python3 session-stats.py --project my-project
@@ -32,12 +33,20 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+# Run directly rather than through the claudetui dispatcher (which puts the
+# shared packages on PYTHONPATH), the shared packages sit one level up: the
+# repo root, or libexec in the Homebrew install.
+_SHARED_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+if _SHARED_ROOT not in sys.path:
+    sys.path.insert(0, _SHARED_ROOT)
+
 # Pricing per million tokens
 from claude_tui_core.models import (
     MODEL_PRICING,
     ResponseCounter,
     cache_write_cost,
 )
+from claude_tui_core.projects import matches_project, project_name
 from claude_tui_components.utils import format_tokens
 
 # ANSI
@@ -74,9 +83,9 @@ def find_sessions(project_filter=None, days=None, session_id=None):
         if not project_dir.is_dir():
             continue
 
-        project_name = project_dir.name
+        folder = project_dir.name
 
-        if project_filter and project_filter.lower() not in project_name.lower():
+        if project_filter and not matches_project(project_filter, folder):
             continue
 
         for jsonl_file in project_dir.glob("*.jsonl"):
@@ -92,7 +101,7 @@ def find_sessions(project_filter=None, days=None, session_id=None):
             sessions.append({
                 "path": jsonl_file,
                 "session_id": sid,
-                "project": project_name,
+                "project": folder,
                 "modified": mtime,
                 "size": jsonl_file.stat().st_size,
             })
@@ -106,6 +115,7 @@ def parse_session(transcript_path):
     report = {
         "session_id": Path(transcript_path).stem,
         "project": Path(transcript_path).parent.name,
+        "project_name": project_name(transcript_path),
         "start_time": None,
         "end_time": None,
         "duration_minutes": 0,
@@ -382,9 +392,8 @@ def print_report(report):
     print(f"  {GRAY}{'─' * 60}{RESET}")
 
     # Header
-    project_short = report["project"].split("-")[-1] if report["project"] else "?"
     print(f"  {GRAY}Session:  {RESET}{report['session_id'][:8]}")
-    print(f"  {GRAY}Project:  {RESET}{project_short}")
+    print(f"  {GRAY}Project:  {RESET}{report['project_name'] or '?'}")
     print(f"  {GRAY}Model:    {RESET}{report['model']}")
     if report["git_branch"]:
         print(f"  {GRAY}Branch:   {RESET}{GREEN}{report['git_branch']}{RESET}")
@@ -546,7 +555,7 @@ def main():
     )
     parser.add_argument(
         "session_id", nargs="?",
-        help="Session ID (prefix match) to analyze"
+        help="Session ID (prefix match) or transcript file to analyze"
     )
     parser.add_argument(
         "--project", "-p",
@@ -566,11 +575,14 @@ def main():
     )
     args = parser.parse_args()
 
-    sessions = find_sessions(
-        project_filter=args.project,
-        days=args.days,
-        session_id=args.session_id,
-    )
+    if args.session_id and os.path.isfile(args.session_id):
+        sessions = [{"path": Path(args.session_id)}]
+    else:
+        sessions = find_sessions(
+            project_filter=args.project,
+            days=args.days,
+            session_id=args.session_id,
+        )
 
     if not sessions:
         print(f"  {RED}No sessions found.{RESET}")

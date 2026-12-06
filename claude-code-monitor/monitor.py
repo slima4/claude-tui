@@ -30,6 +30,13 @@ import signal
 from datetime import datetime, timezone
 from pathlib import Path
 
+# Run directly rather than through the claudetui dispatcher (which puts the
+# shared packages on PYTHONPATH), the shared packages sit one level up: the
+# repo root, or libexec in the Homebrew install.
+_SHARED_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+if _SHARED_ROOT not in sys.path:
+    sys.path.insert(0, _SHARED_ROOT)
+
 from lib import (
     _visible_len, _truncate_ansi, _visual_rows,
     load_settings, get_setting, reset_settings_cache,
@@ -48,6 +55,7 @@ from chart import (
 from claude_tui_components.widgets import build_progress_bar, build_sparkline
 from claude_tui_components.lines import build_context_line
 from claude_tui_core.context_window import auto_compact_pct, compaction_ceiling
+from claude_tui_core.projects import display_path, project_path
 
 _original_termios = None
 
@@ -1131,7 +1139,12 @@ def list_sessions():
     for path, project, sid, mtime, size in sessions[:15]:
         dt = datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M")
         size_str = format_tokens(size)
-        proj_short = project.replace("-Users-", "~/").replace("-", "/")
+        # The folder name can't be turned back into the path, so the
+        # transcript says where the project is.
+        where = project_path(path)
+        proj_short = display_path(where) if where else project
+        if len(proj_short) > 40:
+            proj_short = "…" + proj_short[-39:]
         print(f"  {sid:<10} {proj_short:<40} {size_str:>8}  {dt}")
 
     print(f"\n  {DIM}Usage: python3 monitor.py <session-id>{RESET}\n")

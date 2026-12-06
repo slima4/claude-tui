@@ -48,11 +48,19 @@ WHITE = "\033[97m"
 GRAY = "\033[90m"
 DIM = "\033[2m"
 
+# Run directly rather than through the claudetui dispatcher (which puts the
+# shared packages on PYTHONPATH), the shared packages sit one level up: the
+# repo root, or libexec in the Homebrew install.
+_SHARED_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+if _SHARED_ROOT not in sys.path:
+    sys.path.insert(0, _SHARED_ROOT)
+
 from claude_tui_core.models import (
     MODEL_PRICING,
     ResponseCounter,
     cache_write_cost,
 )
+from claude_tui_core.projects import matches_project, project_name
 
 
 def get_projects_dir():
@@ -74,8 +82,8 @@ def find_all_sessions(project_filter=None, days=None, limit=20):
         if not project_dir.is_dir():
             continue
 
-        project_name = project_dir.name
-        if project_filter and project_filter.lower() not in project_name.lower():
+        folder = project_dir.name
+        if project_filter and not matches_project(project_filter, folder):
             continue
 
         for jsonl_file in project_dir.glob("*.jsonl"):
@@ -89,7 +97,7 @@ def find_all_sessions(project_filter=None, days=None, limit=20):
             meta = quick_parse(jsonl_file)
             meta["path"] = jsonl_file
             meta["session_id"] = jsonl_file.stem
-            meta["project"] = project_name
+            meta["project"] = folder
             meta["modified"] = mtime
             meta["size_kb"] = jsonl_file.stat().st_size / 1024
 
@@ -269,15 +277,6 @@ def format_duration_from_timestamps(start, end):
         return "?"
 
 
-def project_short_name(project):
-    """Extract readable project name."""
-    parts = project.replace("-Users-", "").split("-")
-    # Skip username parts, keep project name
-    if len(parts) > 2:
-        return "-".join(parts[2:])
-    return parts[-1] if parts else project
-
-
 # ─── Commands ───
 
 
@@ -308,7 +307,7 @@ def cmd_list(args):
         duration = format_duration_from_timestamps(s["start_time"], s["end_time"])
         cost = s["cost_estimate"]
         cost_color = GREEN if cost < 1 else YELLOW if cost < 5 else RED
-        project = project_short_name(s["project"])[:20]
+        project = project_name(s["path"])[:20]
         branch = (s["git_branch"] or "")[:17]
         model = s["model"].replace("claude-", "")[:15] if s["model"] else "?"
 
@@ -340,7 +339,7 @@ def cmd_show(args):
     print(f"  {BOLD}{WHITE}Session Details{RESET}")
     print(f"  {GRAY}{'─' * 50}{RESET}")
     print(f"  {GRAY}ID:       {RESET}{path.stem}")
-    print(f"  {GRAY}Project:  {RESET}{project_short_name(path.parent.name)}")
+    print(f"  {GRAY}Project:  {RESET}{project_name(path)}")
     print(f"  {GRAY}Model:    {RESET}{meta['model']}")
     print(f"  {GRAY}Branch:   {RESET}{GREEN}{meta['git_branch']}{RESET}")
     print(f"  {GRAY}Version:  {RESET}{meta['version']}")
@@ -405,7 +404,7 @@ def cmd_diff(args):
 
     rows = [
         ("ID", path1.stem[:8], path2.stem[:8]),
-        ("Project", project_short_name(path1.parent.name), project_short_name(path2.parent.name)),
+        ("Project", project_name(path1), project_name(path2)),
         ("Model", m1["model"].replace("claude-", ""), m2["model"].replace("claude-", "")),
         ("Branch", m1["git_branch"], m2["git_branch"]),
         ("Date", format_time(m1["start_time"])[:10], format_time(m2["start_time"])[:10]),
@@ -472,7 +471,7 @@ def cmd_export(args):
     output = []
     output.append(f"# Session {path.stem[:8]}")
     output.append("")
-    output.append(f"- **Project**: {project_short_name(path.parent.name)}")
+    output.append(f"- **Project**: {project_name(path)}")
     output.append(f"- **Model**: {meta['model']}")
     if meta["git_branch"]:
         output.append(f"- **Branch**: {meta['git_branch']}")

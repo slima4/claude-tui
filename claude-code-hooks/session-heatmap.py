@@ -10,10 +10,20 @@ Output: Shown to Claude as context at session start.
 """
 
 import json
+import os
 import sys
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+# Run directly rather than through the claudetui dispatcher (which puts the
+# shared packages on PYTHONPATH), the shared packages sit one level up: the
+# repo root, or libexec in the Homebrew install.
+_SHARED_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+if _SHARED_ROOT not in sys.path:
+    sys.path.insert(0, _SHARED_ROOT)
+
+from claude_tui_core.projects import session_transcripts
 
 DAYS_LOOKBACK = 14
 
@@ -23,31 +33,18 @@ def get_projects_dir():
 
 
 def find_project_transcripts(cwd):
-    """Find transcripts for the current project."""
-    projects_dir = get_projects_dir()
-    if not projects_dir.exists():
-        return []
-
-    # Match project dir by cwd
-    cwd_key = cwd.replace("/", "-").lstrip("-")
-
+    """Find recent transcripts of sessions run in cwd or below it."""
     cutoff = datetime.now(timezone.utc) - timedelta(days=DAYS_LOOKBACK)
     transcripts = []
-
-    for project_dir in projects_dir.iterdir():
-        if not project_dir.is_dir():
+    for jsonl_file in session_transcripts(cwd, root=get_projects_dir(),
+                                          subdirectories=True):
+        try:
+            mtime = datetime.fromtimestamp(jsonl_file.stat().st_mtime,
+                                           tz=timezone.utc)
+        except OSError:
             continue
-        if cwd_key not in project_dir.name and project_dir.name not in cwd_key:
-            continue
-
-        for jsonl_file in project_dir.glob("*.jsonl"):
-            mtime = datetime.fromtimestamp(
-                jsonl_file.stat().st_mtime, tz=timezone.utc
-            )
-            if mtime < cutoff:
-                continue
+        if mtime >= cutoff:
             transcripts.append(jsonl_file)
-
     return transcripts
 
 
@@ -101,8 +98,8 @@ def parse_activity(transcript_path):
 
 def shorten_path(filepath, cwd, max_len=55):
     """Shorten file path relative to cwd."""
-    if filepath.startswith(cwd):
-        filepath = filepath[len(cwd):].lstrip("/")
+    if filepath.startswith(cwd.rstrip("/") + "/"):
+        filepath = filepath[len(cwd.rstrip("/")) + 1:]
     home = str(Path.home())
     if filepath.startswith(home):
         filepath = "~" + filepath[len(home):]
@@ -146,7 +143,7 @@ def main():
 
     blocks = " ▁▂▃▄▅▆▇█"
     lines = []
-    lines.append(f"📊 File hotspots (last {DAYS_LOOKBACK} days, {len(transcripts)} sessions):")
+    lines.append(f"📊 File hotspots (last {DAYS_LOOKBACK} days, {len(transcripts)} session{'s' if len(transcripts) != 1 else ''}):")
 
     for filepath, score in top:
         short = shorten_path(filepath, cwd)

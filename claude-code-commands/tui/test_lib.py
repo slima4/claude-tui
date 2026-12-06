@@ -650,6 +650,19 @@ class TestFindTranscript(unittest.TestCase):
         result = find_transcript("/nonexistent/path/to/project")
         self.assertIsNone(result)
 
+    def test_directory_with_spaces_and_dots(self):
+        # Claude Code turns every character but letters and digits into "-",
+        # not only "/".
+        from pathlib import Path
+        from claude_tui_core import projects
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root, "-Users-me-Application-Support-my-app")
+            folder.mkdir()
+            (folder / "s1.jsonl").write_text("{}\n")
+            with patch.object(projects, "projects_dir", return_value=Path(root)):
+                found = find_transcript("/Users/me/Application Support/my.app")
+        self.assertEqual(Path(found).name, "s1.jsonl")
+
 
 if __name__ == "__main__":
     unittest.main()

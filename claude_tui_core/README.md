@@ -19,6 +19,7 @@ The network layer uses lock-aware caching with exponential backoff (2min → 4mi
 | `context_window.py` | Auto-compact window — the window a session actually fills before it compacts (default per model, project and user settings, environment) |
 | `network.py` | Claude status page + OAuth plan usage API with cache and backoff |
 | `formatting.py` | Display formatters for status indicators and usage bars |
+| `projects.py` | Where Claude Code keeps each project's transcripts — folder naming, newest transcript for a directory, a transcript's project path and name from its recorded `cwd` |
 | `settings.py` | Shared config loader — `load_settings()` / `get_setting(*keys, default=...)` from `~/.claude/claudeui.json` |
 
 ## Claude Status Page integration

@@ -379,5 +379,78 @@ class TestChurnPathMatching(unittest.TestCase):
         self.assertEqual([p.name for p in found], ["s.jsonl"])
 
 
+class TestRunDirectly(unittest.TestCase):
+    """Each tool also runs as `python3 <script>`, without the dispatcher's
+    PYTHONPATH: the local-development setup and the hooks rely on it."""
+
+    REPO = os.path.dirname(os.path.abspath(__file__))
+
+    def setUp(self):
+        self._home = tempfile.TemporaryDirectory()
+        self.home = os.path.realpath(self._home.name)
+        self.projects = os.path.join(self.home, ".claude", "projects")
+        os.makedirs(self.projects)
+
+    def tearDown(self):
+        self._home.cleanup()
+
+    def run_script(self, relpath, *args, stdin=""):
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("PYTHONPATH", "PYTHONHOME")}
+        env["HOME"] = self.home
+        env["CLAUDE_CONFIG_DIR"] = os.path.join(self.home, ".claude")
+        proc = subprocess.run(
+            [sys.executable, os.path.join(self.REPO, relpath), *args],
+            input=stdin, cwd=self.home, env=env,
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertNotIn("Traceback", proc.stderr, relpath)
+        self.assertEqual(proc.returncode, 0, relpath + "\n" + proc.stderr)
+        return re.sub(r"\x1b\[[0-9;]*m", "", proc.stdout)
+
+    def transcript(self, cwd, name="s1"):
+        folder = os.path.join(self.projects, re.sub(r"[^A-Za-z0-9]", "-", cwd))
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, name + ".jsonl")
+        with open(path, "w") as f:
+            f.write(json.dumps({
+                "type": "assistant", "cwd": cwd, "sessionId": name,
+                "timestamp": "2026-12-01T10:00:00Z",
+                "message": {"id": "m1", "model": "claude-opus-5-5", "content": [
+                    {"type": "tool_use", "name": "Edit",
+                     "input": {"file_path": cwd + "/main.py"}}]},
+            }) + "\n")
+        return path
+
+    def test_statusline(self):
+        self.run_script("claude-code-statusline/statusline.py", stdin="")
+
+    def test_sniffer(self):
+        self.run_script("claude-code-sniffer/sniffer.py", "--help")
+
+    def test_session_manager(self):
+        self.run_script("claude-code-session-manager/session-manager.py", "--help")
+
+    def test_monitor_list_shows_the_real_path(self):
+        self.transcript(os.path.join(self.home, "dev", "claude-tui"))
+        out = self.run_script("claude-code-monitor/monitor.py", "--list")
+        self.assertIn("~/dev/claude-tui ", out)
+
+    def test_stats_takes_a_transcript_path(self):
+        path = self.transcript(os.path.join(self.home, "dev", "my app.v2"))
+        out = self.run_script("claude-code-session-stats/session-stats.py", path)
+        self.assertIn("Project:  my app.v2", out)
+
+    def test_heatmap_skips_sibling_projects(self):
+        app = os.path.join(self.home, "dev", "app")
+        self.transcript(app, "own")
+        self.transcript(app + "-v2", "sibling")
+        out = self.run_script("claude-code-hooks/session-heatmap.py",
+                              stdin=json.dumps({"cwd": app}))
+        self.assertIn("1 session)", out)
+        self.assertIn("main.py", out)
+        self.assertNotIn("app-v2", out)
+
+
 if __name__ == "__main__":
     unittest.main()
