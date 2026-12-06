@@ -428,6 +428,11 @@ class TestRunDirectly(unittest.TestCase):
     def test_sniffer(self):
         self.run_script("claude-code-sniffer/sniffer.py", "--help")
 
+    def test_chart_finds_the_session_of_its_directory(self):
+        self.transcript(self.home)
+        out = self.run_script("claude-code-monitor/chart.py")
+        self.assertIn("No compactions yet", out)
+
     def test_session_manager(self):
         self.run_script("claude-code-session-manager/session-manager.py", "--help")
 

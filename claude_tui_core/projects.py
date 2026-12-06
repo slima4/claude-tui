@@ -39,12 +39,17 @@ def _names_match(name, folder):
     return len(folder) > MAX_NAME_LENGTH and folder.startswith(name[:MAX_NAME_LENGTH])
 
 
-def transcripts(folder):
-    """The session transcripts in a project folder, newest first."""
+def transcripts(folder, since=None):
+    """The session transcripts in a project folder, newest first.
+
+    With `since` (a Unix time), only those modified at or after it.
+    """
     try:
         found = [p for p in Path(folder).glob("*.jsonl") if p.is_file()]
     except OSError:
         return []
+    if since is not None:
+        found = [p for p in found if _mtime(p) >= since]
     return sorted(found, key=_mtime, reverse=True)
 
 
@@ -89,11 +94,9 @@ def project_dir(cwd, root=None):
     """The folder holding transcripts of sessions run in `cwd`, or None."""
     root = Path(root) if root is not None else projects_dir()
     name = project_dir_name(cwd)
-    folder = root / name
-    if folder.is_dir():
-        return folder
     if len(name) <= MAX_NAME_LENGTH:
-        return None
+        folder = root / name
+        return folder if folder.is_dir() else None
     # Claude Code cut the name and appended a hash of the path, which this
     # does not reproduce: find the folders with the same cut, then ask each
     # one's transcripts which directory they ran in.
@@ -123,10 +126,12 @@ def find_transcript(cwd=None, root=None):
     return str(newest[0]) if newest else None
 
 
-def session_transcripts(cwd, root=None, subdirectories=False):
+def session_transcripts(cwd, root=None, subdirectories=False, since=None):
     """Transcripts of sessions run in `cwd`, newest first.
 
     With `subdirectories`, also those of sessions run anywhere below `cwd`.
+    With `since` (a Unix time), only those modified at or after it, which
+    are filtered before any is opened.
     A sibling such as ``app-v2`` next to ``app`` shares the folder-name prefix,
     so each candidate is confirmed by the directory its transcript records.
     """
@@ -135,7 +140,7 @@ def session_transcripts(cwd, root=None, subdirectories=False):
     seen = set()
     own = project_dir(cwd, root)
     if own is not None:
-        found.extend(transcripts(own))
+        found.extend(transcripts(own, since))
         seen.add(own.name)
     if subdirectories:
         base = cwd if cwd.endswith(os.sep) else cwd + os.sep
@@ -147,7 +152,7 @@ def session_transcripts(cwd, root=None, subdirectories=False):
         except OSError:
             folders = []
         for d in folders:
-            for t in transcripts(d):
+            for t in transcripts(d, since):
                 if project_path(t).startswith(base):
                     found.append(t)
     return sorted(found, key=_mtime, reverse=True)

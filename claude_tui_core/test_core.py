@@ -580,6 +580,21 @@ class TestProjects(unittest.TestCase):
         self.assertEqual(projects.project_dir(cwd, root=self.root),
                          projects.Path(older).parent)
 
+    def test_name_longer_than_a_file_name_is_looked_up_by_its_cut(self):
+        cwd = "/" + "x" * 300
+        self.assertIsNone(projects.find_transcript(cwd, root=self.root))
+        cut = projects.project_dir_name(cwd)[:projects.MAX_NAME_LENGTH]
+        path = self.transcript(cut + "-somehash", "s1", cwd)
+        self.assertEqual(projects.find_transcript(cwd, root=self.root), path)
+
+    def test_since_leaves_out_older_transcripts(self):
+        self.transcript("-w-app", "old", "/w/app", mtime=1000)
+        new = self.transcript("-w-app-pkg", "new", "/w/app/pkg", mtime=3000)
+        self.transcript("-w-app-pkg", "stale", "/w/app/pkg", mtime=1500)
+        found = projects.session_transcripts("/w/app", root=self.root,
+                                             subdirectories=True, since=2000)
+        self.assertEqual([str(p) for p in found], [new])
+
     def test_project_path_is_the_cwd_the_folder_is_named_after(self):
         # Started in a scratch directory, then moved: the folder follows the
         # move, and so does the project.

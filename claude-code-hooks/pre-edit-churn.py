@@ -40,17 +40,8 @@ def get_projects_dir():
 def find_project_transcripts(cwd):
     """Find recent transcripts of sessions run in cwd or below it."""
     cutoff = datetime.now(timezone.utc) - timedelta(days=DAYS_LOOKBACK)
-    transcripts = []
-    for jsonl_file in session_transcripts(cwd, root=get_projects_dir(),
-                                          subdirectories=True):
-        try:
-            mtime = datetime.fromtimestamp(jsonl_file.stat().st_mtime,
-                                           tz=timezone.utc)
-        except OSError:
-            continue
-        if mtime >= cutoff:
-            transcripts.append(jsonl_file)
-    return transcripts
+    return session_transcripts(cwd, root=get_projects_dir(),
+                               subdirectories=True, since=cutoff.timestamp())
 
 
 def normalize_path(path, base=""):
