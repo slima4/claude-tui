@@ -31,25 +31,13 @@ from claude_tui_core.context_window import (
     get_auto_compact_window,
     widen_for_overshoot,
 )
+from claude_tui_core.projects import find_transcript as _find_project_transcript
 from claude_tui_components.utils import format_tokens
 
 
 def find_transcript(cwd: Optional[str] = None) -> Optional[str]:
     """Find the most recent transcript for the given working directory."""
-    if cwd is None:
-        cwd = os.getcwd()
-    projects_dir = Path.home() / ".claude" / "projects"
-    project_name = "-" + cwd.replace("/", "-").lstrip("-")
-    project_dir = projects_dir / project_name
-    if not project_dir.exists():
-        project_name = cwd.replace("/", "-").lstrip("-")
-        project_dir = projects_dir / project_name
-    if not project_dir.exists():
-        return None
-    jsonl_files = sorted(
-        project_dir.glob("*.jsonl"), key=lambda f: f.stat().st_mtime, reverse=True
-    )
-    return str(jsonl_files[0]) if jsonl_files else None
+    return _find_project_transcript(cwd)
 
 
 def create_empty_result(path: str) -> dict[str, Any]:

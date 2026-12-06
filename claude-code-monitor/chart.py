@@ -16,6 +16,13 @@ import sys
 import termios
 import tty
 
+# Run directly rather than through the claudetui dispatcher (which puts the
+# shared packages on PYTHONPATH), the shared packages sit one level up: the
+# repo root, or libexec in the Homebrew install.
+_SHARED_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+if _SHARED_ROOT not in sys.path:
+    sys.path.insert(0, _SHARED_ROOT)
+
 from lib import (
     CONTEXT_LIMIT, DEFAULT_CONTEXT_LIMIT, RESET, BOLD, DIM, GREEN, YELLOW, ORANGE, RED, CYAN, GRAY,
     CLEAR, HIDE_CURSOR, SHOW_CURSOR, ALT_SCREEN_ON, ALT_SCREEN_OFF,

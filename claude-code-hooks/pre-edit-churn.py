@@ -14,11 +14,19 @@ Exit code: Always 0 (never blocks, just warns).
 import functools
 import json
 import os
-import re
 import sys
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+# Run directly rather than through the claudetui dispatcher (which puts the
+# shared packages on PYTHONPATH), the shared packages sit one level up: the
+# repo root, or libexec in the Homebrew install.
+_SHARED_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+if _SHARED_ROOT not in sys.path:
+    sys.path.insert(0, _SHARED_ROOT)
+
+from claude_tui_core.projects import session_transcripts
 
 DAYS_LOOKBACK = 14
 CHURN_THRESHOLD_SESSIONS = 3  # Warn if edited in 3+ sessions
@@ -30,32 +38,10 @@ def get_projects_dir():
 
 
 def find_project_transcripts(cwd):
-    """Find transcripts for the current project."""
-    projects_dir = get_projects_dir()
-    if not projects_dir.exists():
-        return []
-
-    # Claude Code names a project's directory after its path with every
-    # character other than a letter or digit turned into "-".
-    cwd_key = re.sub(r"[^A-Za-z0-9]", "-", cwd).lstrip("-")
+    """Find recent transcripts of sessions run in cwd or below it."""
     cutoff = datetime.now(timezone.utc) - timedelta(days=DAYS_LOOKBACK)
-    transcripts = []
-
-    for project_dir in projects_dir.iterdir():
-        if not project_dir.is_dir():
-            continue
-        if cwd_key not in project_dir.name and project_dir.name not in cwd_key:
-            continue
-
-        for jsonl_file in project_dir.glob("*.jsonl"):
-            mtime = datetime.fromtimestamp(
-                jsonl_file.stat().st_mtime, tz=timezone.utc
-            )
-            if mtime < cutoff:
-                continue
-            transcripts.append(jsonl_file)
-
-    return transcripts
+    return session_transcripts(cwd, root=get_projects_dir(),
+                               subdirectories=True, since=cutoff.timestamp())
 
 
 def normalize_path(path, base=""):

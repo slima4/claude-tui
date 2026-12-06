@@ -31,6 +31,7 @@ from claude_tui_core.models import (
     uncounted_usage,
 )
 from claude_tui_core import context_window
+from claude_tui_core import projects
 from claude_tui_core.formatting import format_usage_scoped
 from claude_tui_core.settings import get_setting, load_settings, reset_settings_cache
 from claude_tui_core.network import (
@@ -518,6 +519,128 @@ class TestNetwork(unittest.TestCase):
         written = mock_write.call_args[0][1]
         self.assertGreater(written["retry_after"], time.time())
         self.assertEqual(written["retry_count"], 1)
+
+
+class TestProjects(unittest.TestCase):
+    """Finding a project's transcripts, and which project a transcript is in."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = os.path.join(self._tmp.name, "projects")
+        os.makedirs(self.root)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def transcript(self, folder, name, *cwds, mtime=None):
+        """Write a transcript whose lines record `cwds`, in that order."""
+        d = os.path.join(self.root, folder)
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, name + ".jsonl")
+        with open(path, "w") as f:
+            f.write(json.dumps({"type": "file-history-snapshot"}) + "\n")
+            for cwd in cwds:
+                f.write(json.dumps({"type": "user", "cwd": cwd}) + "\n")
+        if mtime is not None:
+            os.utime(path, (mtime, mtime))
+        return path
+
+    def test_folder_name_replaces_every_non_alphanumeric(self):
+        self.assertEqual(projects.project_dir_name("/Users/me/my app.v2_x"),
+                         "-Users-me-my-app-v2-x")
+
+    def test_finds_a_path_with_spaces_and_dots(self):
+        cwd = "/Users/me/Library/Application Support/my.app"
+        path = self.transcript("-Users-me-Library-Application-Support-my-app", "s1", cwd)
+        self.assertEqual(projects.find_transcript(cwd, root=self.root), path)
+
+    def test_finds_the_newest_transcript(self):
+        self.transcript("-a-b", "old", "/a/b", mtime=1000)
+        new = self.transcript("-a-b", "new", "/a/b", mtime=2000)
+        self.assertEqual(projects.find_transcript("/a/b", root=self.root), new)
+
+    def test_unknown_directory(self):
+        self.assertIsNone(projects.find_transcript("/nowhere", root=self.root))
+
+    def test_finds_a_long_path_whose_folder_name_was_cut(self):
+        cwd = "/deep/" + "/".join(["segment%02d" % i for i in range(25)])
+        name = projects.project_dir_name(cwd)
+        self.assertGreater(len(name), projects.MAX_NAME_LENGTH)
+        cut = name[:projects.MAX_NAME_LENGTH]
+        # Another long path with the same first 200 characters.
+        self.transcript(cut + "-otherhash", "x", cwd + "-other")
+        path = self.transcript(cut + "-somehash", "s1", cwd)
+        self.assertEqual(projects.find_transcript(cwd, root=self.root), path)
+
+    def test_cut_folder_whose_newest_transcript_has_no_cwd_yet(self):
+        cwd = "/deep/" + "/".join(["segment%02d" % i for i in range(25)])
+        cut = projects.project_dir_name(cwd)[:projects.MAX_NAME_LENGTH]
+        older = self.transcript(cut + "-somehash", "older", cwd, mtime=1000)
+        self.transcript(cut + "-somehash", "just-started", mtime=2000)
+        self.assertEqual(projects.project_dir(cwd, root=self.root),
+                         projects.Path(older).parent)
+
+    def test_name_longer_than_a_file_name_is_looked_up_by_its_cut(self):
+        cwd = "/" + "x" * 300
+        self.assertIsNone(projects.find_transcript(cwd, root=self.root))
+        cut = projects.project_dir_name(cwd)[:projects.MAX_NAME_LENGTH]
+        path = self.transcript(cut + "-somehash", "s1", cwd)
+        self.assertEqual(projects.find_transcript(cwd, root=self.root), path)
+
+    def test_since_leaves_out_older_transcripts(self):
+        self.transcript("-w-app", "old", "/w/app", mtime=1000)
+        new = self.transcript("-w-app-pkg", "new", "/w/app/pkg", mtime=3000)
+        self.transcript("-w-app-pkg", "stale", "/w/app/pkg", mtime=1500)
+        found = projects.session_transcripts("/w/app", root=self.root,
+                                             subdirectories=True, since=2000)
+        self.assertEqual([str(p) for p in found], [new])
+
+    def test_project_path_is_the_cwd_the_folder_is_named_after(self):
+        # Started in a scratch directory, then moved: the folder follows the
+        # move, and so does the project.
+        path = self.transcript("-Users-me-app", "s1", "/tmp/scratch", "/Users/me/app")
+        self.assertEqual(projects.project_path(path), "/Users/me/app")
+
+    def test_project_path_falls_back_to_the_first_cwd(self):
+        path = self.transcript("-elsewhere", "s1", "/Users/me/app", "/Users/me/app/sub")
+        self.assertEqual(projects.project_path(path), "/Users/me/app")
+
+    def test_project_path_without_cwd(self):
+        path = self.transcript("-Users-me-app", "s1")
+        self.assertEqual(projects.project_path(path), "")
+
+    def test_project_name_keeps_dashes(self):
+        path = self.transcript("-Users-me-dev-claude-tui", "s1", "/Users/me/dev/claude-tui")
+        self.assertEqual(projects.project_name(path), "claude-tui")
+
+    def test_project_name_without_cwd_drops_the_home_part(self):
+        with patch.object(projects.Path, "home", return_value=projects.Path("/Users/me")):
+            path = self.transcript("-Users-me-dev-claude-tui", "s1")
+            self.assertEqual(projects.project_name(path), "dev-claude-tui")
+
+    def test_subdirectories_are_included_but_siblings_are_not(self):
+        own = self.transcript("-w-app", "own", "/w/app", mtime=3000)
+        sub = self.transcript("-w-app-pkg", "sub", "/w/app/pkg", mtime=2000)
+        # A sibling directory whose folder name starts the same way.
+        self.transcript("-w-app-v2", "sibling", "/w/app-v2", mtime=1000)
+        self.transcript("-w", "parent", "/w", mtime=4000)
+        found = projects.session_transcripts("/w/app", root=self.root, subdirectories=True)
+        self.assertEqual([str(p) for p in found], [own, sub])
+        only = projects.session_transcripts("/w/app", root=self.root)
+        self.assertEqual([str(p) for p in only], [own])
+
+    def test_display_path(self):
+        with patch.object(projects.Path, "home", return_value=projects.Path("/Users/me")):
+            self.assertEqual(projects.display_path("/Users/me/dev/x"), "~/dev/x")
+            self.assertEqual(projects.display_path("/Users/me"), "~")
+            self.assertEqual(projects.display_path("/Users/mexico"), "/Users/mexico")
+
+    def test_project_filter_matches_the_way_folders_are_named(self):
+        folder = "-Users-me-my-app-v2"
+        self.assertTrue(projects.matches_project("my app.v2", folder))
+        self.assertTrue(projects.matches_project("MY-APP", folder))
+        self.assertFalse(projects.matches_project("other", folder))
+
 
 if __name__ == "__main__":
     unittest.main()

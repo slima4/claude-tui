@@ -58,7 +58,7 @@ Custom slash commands for in-session analytics. Markdown files installed to `~/.
 - Commands: `session` (full report), `cost` (spending breakdown), `perf` (tool efficiency), `context` (growth curve)
 - Each command instructs Claude to read the current transcript JSONL and present formatted analysis
 - No external dependencies — commands are pure markdown prompts
-- Transcript path resolved via: `~/.claude/projects/$(pwd | sed 's|/|-|g; s|^-||')/*.jsonl`
+- Transcript of the current directory's newest session found by `find_transcript()` (`claude_tui_core/projects.py`)
 
 ### claude-code-monitor
 
@@ -81,7 +81,7 @@ Live session dashboard for a separate terminal.
 
 ### claude-code-sniffer
 
-API call interceptor proxy. Self-contained single-file script.
+API call interceptor proxy. Single-file script (imports the shared `claude_tui_core`).
 
 - Entry point: `claude-code-sniffer/sniffer.py`
 - Transparent HTTP proxy using `ANTHROPIC_BASE_URL=http://localhost:PORT`
@@ -103,7 +103,7 @@ API call interceptor proxy. Self-contained single-file script.
 
 Claude Code hooks for automatic in-session context. Three hook scripts:
 
-- `claude-code-hooks/session-heatmap.py` — SessionStart: shows file activity hotspots
+- `claude-code-hooks/session-heatmap.py` — SessionStart: shows file activity hotspots from sessions run in the project directory or below it (not in sibling directories that share its name prefix)
 - `claude-code-hooks/post-edit-deps.py` — PostToolUse (Edit|Write): shows reverse dependencies
 - `claude-code-hooks/pre-edit-churn.py` — PreToolUse (Edit|Write): warns about high-churn files
 - Configured via `hooks` in `~/.claude/settings.json`
@@ -113,6 +113,12 @@ Claude Code hooks for automatic in-session context. Three hook scripts:
 - Config file: `~/.claude/claudeui.json` — shared between statusline and monitor
 - Hot-reloads: Core module re-reads on file change via `mtime` check, no restart needed
 - Loader: `load_settings()` / `get_setting(*keys, default=...)` in `claude_tui_core/settings.py`
+
+### Projects (`claude_tui_core/projects.py`)
+
+- Claude Code keeps a session's transcript in `~/.claude/projects/<folder>/`, where the folder is the session's directory with **every character other than a letter or digit** turned into `-` (`/Users/me/my app.v2` → `-Users-me-my-app-v2`); past 200 characters it cuts the name and appends a hash, which `project_dir()` finds by the cut and confirms by the transcript's `cwd`
+- The folder name can't be turned back into a path (a `-` may have been `/`, `.`, space or `-`). Names and paths shown to the user come from the `cwd` the transcript records (`project_path()`, `project_name()`), never from decoding the folder name
+- `find_transcript(cwd)` (monitor, slash commands), `session_transcripts(cwd, subdirectories=True)` (hooks), `matches_project()` (`--project` filters, compared the way folders are named)
 
 ### Context Window (`claude_tui_core/context_window.py`)
 
@@ -151,8 +157,8 @@ Run from the repo root with `PYTHONPATH=.` so the suites can import the shared
 PYTHONPATH=. python3 claude-code-monitor/test_monitor.py -v      # monitor: parsing, waste model, chart
 PYTHONPATH=. python3 claude-code-sniffer/test_sniffer.py -v      # sniffer: formatters, SSE, session tracker, compaction
 PYTHONPATH=. python3 claude-code-statusline/test_statusline.py -v # statusline: input parsing, rendering, context limits
-PYTHONPATH=. python3 test_claudetui.py -v                        # dispatcher: version detection, sniffer discovery, installed wrapper
-PYTHONPATH=. python3 claude_tui_core/test_core.py -v             # core: pricing, cache-write TTL, usage counting, auto-compact window, usage bars
+PYTHONPATH=. python3 test_claudetui.py -v                        # dispatcher: version detection, sniffer discovery, installed wrapper, tools run without PYTHONPATH
+PYTHONPATH=. python3 claude_tui_core/test_core.py -v             # core: pricing, cache-write TTL, usage counting, auto-compact window, usage bars, project lookup
 PYTHONPATH=. python3 claude_tui_components/test_components.py -v # components: progress bars, sparklines, lines
 PYTHONPATH=. python3 claude-code-commands/tui/test_lib.py -v     # slash-command lib: transcript parsing, cost, context window
 ```
@@ -169,7 +175,7 @@ Run tests before and after refactoring to verify no regressions.
 
 ## Local Development
 
-To test local changes to the statusline or hooks, update `~/.claude/settings.json` to point to your local repo instead of the installed path:
+Each entry point puts the directory above it (the repo root, or `libexec` in the Homebrew install) on `sys.path`, so every tool and hook also runs as plain `python3 <script>` without the dispatcher's `PYTHONPATH`. To test local changes to the statusline or hooks, update `~/.claude/settings.json` to point to your local repo instead of the installed path:
 
 ```json
 {
