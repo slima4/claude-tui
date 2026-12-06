@@ -572,6 +572,14 @@ class TestProjects(unittest.TestCase):
         path = self.transcript(cut + "-somehash", "s1", cwd)
         self.assertEqual(projects.find_transcript(cwd, root=self.root), path)
 
+    def test_cut_folder_whose_newest_transcript_has_no_cwd_yet(self):
+        cwd = "/deep/" + "/".join(["segment%02d" % i for i in range(25)])
+        cut = projects.project_dir_name(cwd)[:projects.MAX_NAME_LENGTH]
+        older = self.transcript(cut + "-somehash", "older", cwd, mtime=1000)
+        self.transcript(cut + "-somehash", "just-started", mtime=2000)
+        self.assertEqual(projects.project_dir(cwd, root=self.root),
+                         projects.Path(older).parent)
+
     def test_project_path_is_the_cwd_the_folder_is_named_after(self):
         # Started in a scratch directory, then moved: the folder follows the
         # move, and so does the project.

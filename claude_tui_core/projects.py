@@ -103,9 +103,14 @@ def project_dir(cwd, root=None):
     except OSError:
         return None
     for d in candidates:
-        newest = transcripts(d)
-        if newest and project_path(newest[0]) == cwd:
-            return d
+        # The newest transcript may not have recorded a cwd yet (a session
+        # that has just started): ask the newest one that has.
+        for t in transcripts(d):
+            recorded = project_path(t)
+            if recorded:
+                if recorded == cwd:
+                    return d
+                break
     return None
 
 
