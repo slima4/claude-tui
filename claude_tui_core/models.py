@@ -3,8 +3,12 @@ Single source of truth for all Anthropic model domain data.
 Owns: MODEL_PRICING, MODEL_CONTEXT_WINDOW, MODEL_AUTO_COMPACT_WINDOW,
 COMPACT_BUFFER, get_context_limit(), get_default_auto_compact_window(),
 get_model_pricing(), split_cache_creation(), cache_write_cost(), uncounted_usage(),
-ResponseCounter
+ResponseCounter, session_usage(), total_usage(), line_time()
 """
+
+import json
+from datetime import datetime
+from pathlib import Path
 
 # Context window sizes by model family.
 # Substring-matched against the model ID (first match wins), so order the more
@@ -368,3 +372,131 @@ class ResponseCounter:
             return False
         seen.add(msg_id)
         return True
+
+
+def line_time(record: dict) -> datetime | None:
+    """When a transcript line was written, or None if it does not say."""
+    try:
+        when = datetime.fromisoformat(record["timestamp"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return when if when.tzinfo else None
+
+
+# Name of each count in a usage group -> its field in uncounted_usage().
+_GROUP_TOKENS = {
+    "input": "input_tokens",
+    "cache_read": "cache_read_input_tokens",
+    "cache_creation": "cache_creation_input_tokens",
+    "cache_creation_1h": USAGE_CACHE_1H,
+    "output": "output_tokens",
+}
+
+
+def _empty_usage() -> dict:
+    return {
+        "transcripts": [],  # names of the transcripts that hold a response
+        "responses": 0,
+        "tokens": dict.fromkeys(_GROUP_TOKENS, 0),
+        "cost": {"input": 0.0, "cache_read": 0.0, "cache_write": 0.0, "output": 0.0, "total": 0.0},
+    }
+
+
+def _count_usage(paths, since, counter, is_copy=None) -> dict:
+    """Usage of the responses in `paths` that `counter` has not counted yet."""
+    result = _empty_usage()
+    names = set()
+    by_model = {}  # model ID -> its tokens, since each model has its own prices
+    for path in paths:
+        try:
+            f = open(path, encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        with f:
+            for line in f:
+                if '"usage"' not in line:
+                    continue
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(record, dict) or record.get("type") != "assistant":
+                    continue
+                message = record.get("message")
+                if not isinstance(message, dict) or not message.get("usage"):
+                    continue
+                if since is not None:
+                    when = line_time(record)
+                    if when is None or when < since:
+                        continue
+                if is_copy is not None and is_copy(record):
+                    continue
+                # A synthetic line (an error, an interrupted request) has
+                # all-zero usage and is no response.
+                if not any(uncounted_usage({}, message).values()):
+                    continue
+                names.add(Path(path).stem)
+                if counter.new_response(message):
+                    result["responses"] += 1
+                new = counter.add_usage(message)
+                tokens = by_model.setdefault(message.get("model") or "", dict.fromkeys(_GROUP_TOKENS, 0))
+                for name, field in _GROUP_TOKENS.items():
+                    tokens[name] += new[field]
+
+    cost = result["cost"]
+    for model, tokens in by_model.items():
+        pricing = get_model_pricing(model)
+        for name, count in tokens.items():
+            result["tokens"][name] += count
+        for name in ("input", "cache_read", "output"):
+            cost[name] += tokens[name] * pricing[name] / 1_000_000
+        cost["cache_write"] += cache_write_cost(
+            tokens["cache_creation"], tokens["cache_creation_1h"], pricing)
+    cost["total"] = cost["input"] + cost["cache_read"] + cost["cache_write"] + cost["output"]
+    result["transcripts"] = sorted(names)
+    return result
+
+
+def session_usage(transcript, subagents=(), since: datetime | None = None,
+                  counter: ResponseCounter | None = None) -> dict:
+    """Tokens and cost of a session: {"main": group, "subagents": group}.
+
+    `transcript` is the session's own transcript, `subagents` those of its
+    subagents (projects.subagent_transcripts()). Each response is priced by
+    the model that wrote it. With `since` (an aware datetime), only responses
+    written at or after it count.
+
+    Pass one `counter` to every call whose results are added up: the same
+    response can be in the transcripts of two sessions.
+
+    A session forked from another gets a copy of its subagent transcripts,
+    whose lines keep the first session's ID. They count for the session that
+    ran them, and for this one only when that session's transcript is gone.
+    """
+    transcript = Path(transcript)
+    if counter is None:
+        counter = ResponseCounter()
+
+    def is_copy(record):
+        session = record.get("sessionId")
+        return (isinstance(session, str) and session != transcript.stem
+                and transcript.with_name(session + ".jsonl").exists())
+
+    return {
+        "main": _count_usage([transcript], since, counter),
+        "subagents": _count_usage(subagents, since, counter, is_copy),
+    }
+
+
+def total_usage(groups) -> dict:
+    """The sum of several usage groups, naming each transcript once."""
+    total = _empty_usage()
+    names = set()
+    for group in groups:
+        names.update(group["transcripts"])
+        total["responses"] += group["responses"]
+        for part in ("tokens", "cost"):
+            for name, amount in group[part].items():
+                total[part][name] += amount
+    total["transcripts"] = sorted(names)
+    return total
