@@ -7,14 +7,19 @@ python3 claudetui.py monitor         # test monitor
 python3 claudetui.py chart           # test efficiency chart
 python3 claudetui.py mode custom      # test configurator TUI
 python3 claudetui.py --help           # test dispatcher
-python3 claude-code-monitor/test_monitor.py -v   # monitor tests
-python3 claude-code-sniffer/test_sniffer.py -v   # sniffer tests
-PYTHONPATH=. python3 claude_tui_core/test_core.py -v   # core tests
+python3 claudetui.py stats --days 7   # test session stats
+PYTHONPATH=. python3 claude-code-monitor/test_monitor.py -v           # monitor tests
+PYTHONPATH=. python3 claude-code-sniffer/test_sniffer.py -v           # sniffer tests
+PYTHONPATH=. python3 claude-code-statusline/test_statusline.py -v     # statusline tests
+PYTHONPATH=. python3 test_claudetui.py -v                             # dispatcher and session stats tests
+PYTHONPATH=. python3 claude_tui_core/test_core.py -v                  # core tests
+PYTHONPATH=. python3 claude_tui_components/test_components.py -v      # component tests
+PYTHONPATH=. python3 claude-code-commands/tui/test_lib.py -v          # slash-command tests
 ```
 
 ## Testing
 
-Only two tools have tests: monitor and sniffer. Run both before/after refactoring.
+Run all seven suites from the repo root before and after refactoring.
 
 ## Gotchas (hard-won knowledge)
 
@@ -22,7 +27,7 @@ Only two tools have tests: monitor and sniffer. Run both before/after refactorin
 
 - **Usage API rate limiting**: The OAuth usage API frequently returns 429 errors. `claude_tui_core/network.py` handles exponential backoff (2min → 4min → 8min) and preserves cache.
 
-- **Model Data**: Centralized in `claude_tui_core/models.py`. Keep in sync when updating pricing.
+- **Model Data**: Centralized in `claude_tui_core/models.py`. Prices are matched by substring, first match wins: a new model goes above the broader key its ID contains (`claude-opus-5-6` above `claude-opus-5`).
 - **Status Page / Usage**: Centralized logic in `claude_tui_core/network.py`.
 - **Widget API**: `widget_fn(frame, ratio) -> list[str]` must return exactly 3 rows.
 
@@ -48,4 +53,4 @@ To test statusline locally, edit `~/.claude/settings.json` to point to your repo
 - Shared Logic Core: `claude_tui_core/` (models, network, settings/hot-reload)
 - Each tool in its own directory, self-contained with README
 - Config: `~/.claude/claudeui.json` (hot-reloads, no restart needed)
-- Tests: `claude_tui_core/test_core.py` (unit tests for core library)
+- Tests: one suite per tool or shared package, listed under Quick Commands

@@ -42,6 +42,11 @@ Post-session analytics tool. Single-file script.
 - Entry point: `claude-code-session-stats/session-stats.py`
 - CLI tool — parses transcript JSONL files from `~/.claude/projects/`
 - Generates cost breakdown, token sparkline, tool usage, file activity reports
+- Main chat / Subagents: the session report and the summary show both groups' responses, tokens and cost (`session_usage()` in `claude_tui_core/models.py`). `report["usage"]` holds both; `report["tokens"]` and `report["cost"]` are the main chat's alone
+- `--days N` picks sessions by when they were last written to and counts each in full; `--since DATETIME` counts only lines written from then on, in every session used after it by its main chat or a subagent. Mutually exclusive
+- The summary passes one `ResponseCounter` to all sessions, since sessions can share responses
+- "Agent calls" is the launches made by the main chat; the number of subagents is distinct transcript names, which includes subagents started by other subagents
+- The only transcript-based tool that reads subagent transcripts: monitor, session manager and slash commands count the main chat only
 
 ### claude-code-session-manager
 
@@ -91,7 +96,7 @@ API call interceptor proxy. Single-file script (imports the shared `claude_tui_c
 - Captures raw request/response bodies, HTTP headers, latency, SSE streaming events
 - Console shows: tokens, cost, latency, traffic size, cache ratio, content block types, tool names, sub-agents
 - Content block types: `T`=thinking, `t`=text, `U`=tool_use, `S`=server_tool_use, `W`=web_search_tool_result, `M`/`m`=mcp
-- Sub-agent tracking: detects sub-agents by `Agent` tool presence in request tool list (session IDs are shared); groups by model + system_length for labeling
+- Sub-agent tracking: detects sub-agents by the `Agent` tool missing from the request tool list (session IDs are shared); groups by model + system_length for labeling. A sub-agent that can start its own has the tool and is taken for the main session
 - Compaction detection: main-session only (sub-agents ignored), per-session-ID to avoid false positives across sessions; triggers on >50% message count drop or >70% body size drop
 - Logs to `~/.claude/api-sniffer/sniffer-{timestamp}.jsonl`
 - CLI: `claudetui sniffer [--port PORT] [--upstream URL] [--insecure] [--full] [--no-redact] [--quiet]`
@@ -119,6 +124,7 @@ Claude Code hooks for automatic in-session context. Three hook scripts:
 - Claude Code keeps a session's transcript in `~/.claude/projects/<folder>/`, where the folder is the session's directory with **every character other than a letter or digit** turned into `-` (`/Users/me/my app.v2` → `-Users-me-my-app-v2`); past 200 characters it cuts the name and appends a hash, which `project_dir()` finds by the cut and confirms by the transcript's `cwd`
 - The folder name can't be turned back into a path (a `-` may have been `/`, `.`, space or `-`). Names and paths shown to the user come from the `cwd` the transcript records (`project_path()`, `project_name()`), never from decoding the folder name
 - `find_transcript(cwd)` (monitor, slash commands), `session_transcripts(cwd, subdirectories=True)` (hooks), `matches_project()` (`--project` filters, compared the way folders are named)
+- A session's subagents have their own transcripts in `<folder>/<session-id>/subagents/`, including those started by other subagents: `subagent_transcripts(transcript)`. The main transcript holds only the calls that launched them, not their usage
 
 ### Context Window (`claude_tui_core/context_window.py`)
 
@@ -130,10 +136,13 @@ Claude Code hooks for automatic in-session context. Three hook scripts:
 
 ### Pricing and Token Totals (`claude_tui_core/models.py`)
 
-- `MODEL_PRICING` is matched by substring, first match wins: keep a specific key (`claude-fable-5-2`) above the family key it contains (`claude-fable-5`)
-- Cache writes are priced by TTL: `usage.cache_creation` splits them into 5-minute (1.25x input, the `cache_write` rate) and 1-hour (2x input) tokens. Claude Code writes to the 1-hour cache. Use `split_cache_creation()` + `cache_write_cost()`; totals carry the 1-hour share as `cache_creation_1h`
+- `MODEL_PRICING` is matched by substring, first match wins: keep a specific key (`claude-fable-5-2`) above the family key it contains (`claude-fable-5`). A new model without an entry silently takes the family's price, so add one for each release, with its alias in `FUZZY_PRICING_ALIASES`
+- Bare aliases (`opus`, `sonnet`) also catch unlisted IDs that contain the word; they are not "the latest model"
+- Cache writes are priced by TTL: `usage.cache_creation` splits them into 5-minute (1.25x input, the `cache_write` rate) and 1-hour (2x input) tokens. The main chat writes to the 1-hour cache, subagents to the 5-minute one. Use `split_cache_creation()` + `cache_write_cost()`; totals carry the 1-hour share as `cache_creation_1h`
 - A `compact_boundary` marker records the exact context size before compaction (`compactMetadata.preTokens`); `compaction_pre_tokens()` reads it, and the parsers fall back to the last response's snapshot when it is missing
 - Claude Code writes one transcript line per content block, each repeating the whole response's `usage`. Use `ResponseCounter` (`claude_tui_core/models.py`) — `new_response()`, `new_thinking()`, `add_usage()` — or every response is counted two or three times. Sparkline bars and per-response rows follow the same rule (one per `message.id`). Context size is a snapshot of the latest line and needs no such care, except that a synthetic assistant line (an error or interrupted request, model `<synthetic>`) carries all-zero usage and is not a snapshot
+- `session_usage(transcript, subagents, since, counter)` returns `{"main", "subagents"}` usage groups, each response priced by its own model; `total_usage()` adds groups up. Share one `counter` between calls whose results are summed
+- A forked session gets a copy of its parent's subagent transcripts, whose lines keep the parent's `sessionId`. `session_usage()` counts them for the parent, and for the fork only when the parent's transcript is gone; adding up per-file totals counts them twice
 
 ### Claude Status Page Integration (`claude_tui_core/network.py`)
 
@@ -157,8 +166,8 @@ Run from the repo root with `PYTHONPATH=.` so the suites can import the shared
 PYTHONPATH=. python3 claude-code-monitor/test_monitor.py -v      # monitor: parsing, waste model, chart
 PYTHONPATH=. python3 claude-code-sniffer/test_sniffer.py -v      # sniffer: formatters, SSE, session tracker, compaction
 PYTHONPATH=. python3 claude-code-statusline/test_statusline.py -v # statusline: input parsing, rendering, context limits
-PYTHONPATH=. python3 test_claudetui.py -v                        # dispatcher: version detection, sniffer discovery, installed wrapper, tools run without PYTHONPATH
-PYTHONPATH=. python3 claude_tui_core/test_core.py -v             # core: pricing, cache-write TTL, usage counting, auto-compact window, usage bars, project lookup
+PYTHONPATH=. python3 test_claudetui.py -v                        # dispatcher: version detection, sniffer discovery, installed wrapper, tools run without PYTHONPATH, session stats
+PYTHONPATH=. python3 claude_tui_core/test_core.py -v             # core: pricing, cache-write TTL, usage counting, main chat vs subagents, auto-compact window, usage bars, project lookup
 PYTHONPATH=. python3 claude_tui_components/test_components.py -v # components: progress bars, sparklines, lines
 PYTHONPATH=. python3 claude-code-commands/tui/test_lib.py -v     # slash-command lib: transcript parsing, cost, context window
 ```

@@ -1,6 +1,6 @@
 # Claude Code Session Stats — Post-Session Analytics
 
-Analyzes Claude Code transcript files and generates detailed session reports with cost breakdown, token usage sparkline, file activity, compaction timeline, and tool usage statistics.
+Analyzes Claude Code transcript files and generates detailed session reports with cost breakdown, main chat against subagents, token usage sparkline, file activity, compaction timeline, and tool usage statistics.
 
 ## Usage
 
@@ -37,7 +37,7 @@ python3 session-stats.py abc12345 --json
 - **Most active files** — files ranked by read/edit/write activity with per-operation counts
 - **Avg turns between compactions** — helps gauge session efficiency
 
-### Multi-session summary (`--summary`)
+### Multi-session summary (`--summary`, `--days`, `--since`)
 
 ```bash
 python3 session-stats.py --days 7 --summary
@@ -65,22 +65,39 @@ python3 session-stats.py --days 7 --summary
   Cost               $15.30       $30.70       $46.00          67%
 ```
 
-`--days N` picks the sessions last written to in the past N days and counts each one in full. `--since` counts only what was used from that moment on, in every session used after it, including those started earlier. It takes a local date and time, or one with an offset (`2026-12-21T01:00+02:00`).
+`--days N` picks the sessions last written to in the past N days and counts each one in full. `--since` counts only what was used from that moment on, in every session used after it, including those started earlier. It takes a local date and time, or one with an offset (`2026-12-21T01:00+02:00`). To see what filled the weekly limit, give `--since` the moment the week began. The two options can't be combined.
 
-A response recorded in several transcripts counts once in the summary, and each response is priced by the model that wrote it.
+A response recorded in several transcripts counts once in the summary, and each response is priced by the model that wrote it. Subagents are counted by transcript name, so one that a forked session copied is still one subagent.
+
+### JSON (`--json`)
+
+`usage.main` and `usage.subagents` hold the responses, tokens, cost and transcript names of each group. `tokens` and `cost` are the main chat's alone, and `subagent_count` is the number of agent calls the main chat made.
+
+### What the other tools count
+
+The monitor, `claudetui sessions` and the `/tui:*` commands show the main chat's tokens and cost only. The sniffer counts subagent requests too, for sessions launched through it.
 
 ## Requirements
 
 - Python 3.13+
 - No external dependencies
 
-## Supported models
+## Prices
 
-| Model | Input | Cache Read | Output |
-| ----- | ----- | ---------- | ------ |
-| Claude Opus 4.6 | $15/M | $1.50/M | $75/M |
-| Claude Sonnet 4.6 | $3/M | $0.30/M | $15/M |
-| Claude Haiku 4.5 | $0.80/M | $0.08/M | $4/M |
+USD per million tokens, from the registry in `claude_tui_core/models.py`. Claude Code's main chat writes to the 1-hour cache, its subagents to the 5-minute one.
+
+| Model | Input | 5m cache write | 1h cache write | Cache read | Output |
+| ----- | ----: | -------------: | -------------: | ---------: | -----: |
+| Claude Fable 5.2 | $8 | $10 | $16 | $0.20 | $40 |
+| Claude Opus 5.6, 5.5 | $4 | $5 | $8 | $0.20 | $20 |
+| Claude Opus 5, 4.8, 4.7, 4.6, 4.5 | $5 | $6.25 | $10 | $0.50 | $25 |
+| Claude Sonnet 5.6, 5.5 | $2 | $2.50 | $4 | $0.10 | $10 |
+| Claude Sonnet 5 | $2 | $2.50 | $4 | $0.20 | $10 |
+| Claude Sonnet 4.6 | $3 | $3.75 | $6 | $0.30 | $15 |
+| Claude Haiku 5.5 | $0.10 | $0.125 | $0.20 | $0.01 | $0.50 |
+| Claude Haiku 4.5 | $1 | $1.25 | $2 | $0.10 | $5 |
+
+The registry has a few older models as well. Haiku 5.5 costs five times as much for prompts over 100K tokens, which is not taken into account. A model without an entry is priced as Sonnet 4.6. These are API prices: on a Pro or Max plan they show relative use, not what you pay.
 
 ## License
 
