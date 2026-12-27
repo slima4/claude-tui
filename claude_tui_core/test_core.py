@@ -9,6 +9,7 @@ import json
 import re
 import tempfile
 import time
+from datetime import datetime
 from unittest.mock import patch, MagicMock
 
 # Resolve auto-compact windows from Claude Code's defaults, not from whatever
@@ -25,9 +26,12 @@ from claude_tui_core.models import (
     MODEL_PRICING
 )
 from claude_tui_core.models import (
+    ResponseCounter,
     cache_write_cost,
     get_default_auto_compact_window,
+    session_usage,
     split_cache_creation,
+    total_usage,
     uncounted_usage,
 )
 from claude_tui_core import context_window
@@ -595,6 +599,17 @@ class TestProjects(unittest.TestCase):
                                              subdirectories=True, since=2000)
         self.assertEqual([str(p) for p in found], [new])
 
+    def test_subagent_transcripts(self):
+        main = self.transcript("-w-app", "s1", "/w/app")
+        self.assertEqual(projects.subagent_transcripts(main), [])
+        old = self.transcript("-w-app/s1/subagents", "agent-a", "/w/app", mtime=1000)
+        new = self.transcript("-w-app/s1/subagents", "agent-b", "/w/app", mtime=3000)
+        self.transcript("-w-app/s2/subagents", "agent-c", "/w/app")
+        with open(os.path.join(os.path.dirname(old), "agent-a.meta.json"), "w") as f:
+            f.write("{}")
+        self.assertEqual([str(p) for p in projects.subagent_transcripts(main)], [new, old])
+        self.assertEqual([str(p) for p in projects.subagent_transcripts(main, since=2000)], [new])
+
     def test_project_path_is_the_cwd_the_folder_is_named_after(self):
         # Started in a scratch directory, then moved: the folder follows the
         # move, and so does the project.
@@ -640,6 +655,115 @@ class TestProjects(unittest.TestCase):
         self.assertTrue(projects.matches_project("my app.v2", folder))
         self.assertTrue(projects.matches_project("MY-APP", folder))
         self.assertFalse(projects.matches_project("other", folder))
+
+
+class TestSessionUsage(unittest.TestCase):
+    """Main chat against subagents: tokens, cost, and what is counted once."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def write(self, path, *lines):
+        path = os.path.join(self._tmp.name, path)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            for line in lines:
+                f.write(json.dumps(line) + "\n")
+        return path
+
+    @staticmethod
+    def response(msg_id, output, session="s1", model="claude-opus-4-6",
+                 at="2026-12-21T10:00:00Z", **usage):
+        return {"type": "assistant", "sessionId": session, "timestamp": at,
+                "message": {"id": msg_id, "model": model,
+                            "usage": {"output_tokens": output, **usage}}}
+
+    def test_two_groups_each_response_at_its_own_models_price(self):
+        main = self.write(
+            "s1.jsonl",
+            {"type": "user", "message": {"content": "hi"}},
+            self.response("m1", 1_000_000, cache_read_input_tokens=1_000_000),
+            self.response("m1", 1_000_000, cache_read_input_tokens=1_000_000),  # its second block
+            self.response("m2", 1_000_000, model="claude-haiku-4-5"),
+            self.response("m3", 0, model="<synthetic>"))
+        agent = self.write(
+            "s1/subagents/agent-a.jsonl",
+            self.response("a1", 1_000_000, model="claude-sonnet-4-6",
+                          cache_creation_input_tokens=1_000_000,
+                          cache_creation={"ephemeral_1h_input_tokens": 1_000_000}))
+        usage = session_usage(main, [agent])
+        self.assertEqual(usage["main"]["responses"], 2)
+        self.assertEqual(usage["main"]["tokens"]["output"], 2_000_000)
+        self.assertEqual(usage["main"]["tokens"]["cache_read"], 1_000_000)
+        self.assertAlmostEqual(usage["main"]["cost"]["output"], 25.0 + 5.0)
+        self.assertAlmostEqual(usage["main"]["cost"]["total"], 25.0 + 5.0 + 0.5)
+        self.assertEqual(usage["subagents"]["transcripts"], ["agent-a"])
+        self.assertEqual(usage["subagents"]["tokens"]["cache_creation_1h"], 1_000_000)
+        self.assertAlmostEqual(usage["subagents"]["cost"]["total"], 15.0 + 6.0)
+
+    def test_same_response_in_two_subagent_files_counts_once(self):
+        main = self.write("s1.jsonl", self.response("m1", 10))
+        agents = [self.write("s1/subagents/agent-a.jsonl",
+                             self.response("a1", 100), self.response("a2", 200)),
+                  self.write("s1/subagents/agent-b.jsonl",
+                             self.response("a1", 100), self.response("b1", 400))]
+        usage = session_usage(main, agents)
+        self.assertEqual(usage["subagents"]["responses"], 3)
+        self.assertEqual(usage["subagents"]["tokens"]["output"], 700)
+        self.assertEqual(usage["subagents"]["transcripts"], ["agent-a", "agent-b"])
+        self.assertEqual(session_usage(main, agents[::-1]), usage)  # in either order
+        self.assertEqual(usage["main"]["tokens"]["output"], 10)
+
+    def test_since_counts_later_responses_only(self):
+        main = self.write("s1.jsonl",
+                          self.response("m1", 1, at="2026-12-20T22:59:59Z"),
+                          self.response("m2", 2, at="2026-12-20T23:00:00Z"),
+                          self.response("m3", 4, at=None))
+        agent = self.write("s1/subagents/agent-a.jsonl",
+                           self.response("a1", 8, at="2026-12-20T22:00:00Z"),
+                           self.response("a2", 16, at="2026-12-21T08:00:00Z"))
+        usage = session_usage(main, [agent], datetime.fromisoformat("2026-12-21T01:00+02:00"))
+        self.assertEqual(usage["main"]["tokens"]["output"], 2)
+        self.assertEqual(usage["subagents"]["tokens"]["output"], 16)
+        everything = session_usage(main, [agent])
+        self.assertEqual(everything["main"]["tokens"]["output"], 7)
+
+    def test_copied_subagent_counts_for_the_session_that_ran_it(self):
+        lines = [self.response("a1", 100, session="s1")]
+        first = self.write("s1.jsonl", self.response("m1", 1))
+        ran = self.write("s1/subagents/agent-a.jsonl", *lines)
+        fork = self.write("s2.jsonl", self.response("m2", 2, session="s2"))
+        copy = self.write("s2/subagents/agent-a.jsonl", *lines,
+                          self.response("a2", 50, session="s2"))
+        # The fork is read first, as the newest session is in a summary.
+        counter = ResponseCounter()
+        forked = session_usage(fork, [copy], counter=counter)
+        original = session_usage(first, [ran], counter=counter)
+        self.assertEqual(forked["subagents"]["tokens"]["output"], 50)
+        self.assertEqual(original["subagents"]["tokens"]["output"], 100)
+        total = total_usage([forked["subagents"], original["subagents"]])
+        self.assertEqual(total["tokens"]["output"], 150)
+        self.assertEqual(total["transcripts"], ["agent-a"])  # one subagent, two files
+
+        # With the first session's transcript gone, the copy is all there is.
+        os.remove(first)
+        alone = session_usage(fork, [copy])
+        self.assertEqual(alone["subagents"]["tokens"]["output"], 150)
+
+    def test_shared_counter_counts_a_response_in_two_sessions_once(self):
+        one = self.write("s1.jsonl", self.response("m1", 10))
+        two = self.write("s2.jsonl", self.response("m1", 10), self.response("m2", 20))
+        counter = ResponseCounter()
+        groups = [session_usage(path, counter=counter)["main"] for path in (two, one)]
+        self.assertEqual(total_usage(groups)["tokens"]["output"], 30)
+        self.assertEqual(total_usage(groups)["responses"], 2)
+
+    def test_missing_transcript(self):
+        usage = session_usage(os.path.join(self._tmp.name, "gone.jsonl"))
+        self.assertEqual(usage["main"], total_usage([]))
 
 
 if __name__ == "__main__":

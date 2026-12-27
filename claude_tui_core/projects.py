@@ -53,6 +53,17 @@ def transcripts(folder, since=None):
     return sorted(found, key=_mtime, reverse=True)
 
 
+def subagent_transcripts(transcript, since=None):
+    """The transcripts of the subagents a session ran, newest first.
+
+    Claude Code keeps them next to the session's own transcript, in
+    ``<session-id>/subagents/``. Subagents started by other subagents are in
+    the same folder. With `since` (a Unix time), only those modified at or
+    after it.
+    """
+    return transcripts(Path(transcript).with_suffix("") / "subagents", since)
+
+
 def _mtime(path):
     try:
         return path.stat().st_mtime

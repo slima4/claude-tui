@@ -446,6 +446,77 @@ class TestRunDirectly(unittest.TestCase):
         out = self.run_script("claude-code-session-stats/session-stats.py", path)
         self.assertIn("Project:  my app.v2", out)
 
+    def session(self, name, responses, subagents=None, mtime=None):
+        """A session's transcript and those of its subagents, each a list of
+        (response ID, timestamp, output tokens)."""
+        folder = os.path.join(self.projects, "-w-app")
+        files = {name: responses}
+        for agent, lines in (subagents or {}).items():
+            files[os.path.join(name, "subagents", agent)] = lines
+        for stem, lines in files.items():
+            path = os.path.join(folder, stem + ".jsonl")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                for msg_id, at, output in lines:
+                    f.write(json.dumps({"type": "user", "cwd": "/w/app", "sessionId": name,
+                                        "timestamp": at, "message": {"content": "go"}}) + "\n")
+                    f.write(json.dumps({
+                        "type": "assistant", "cwd": "/w/app", "sessionId": name, "timestamp": at,
+                        "message": {"id": msg_id, "model": "claude-opus-4-6", "content": [],
+                                    "usage": {"output_tokens": output}}}) + "\n")
+            if mtime is not None and stem == name:
+                os.utime(path, (mtime, mtime))
+
+    def stats(self, *args):
+        return self.run_script("claude-code-session-stats/session-stats.py", *args)
+
+    def row(self, out, label):
+        """The cells of one line of the Main chat / Subagents block."""
+        block = out[out.index("Main chat / Subagents"):]
+        return next(line.split() for line in block.splitlines() if line.split()[:1] == [label])
+
+    def test_stats_splits_main_chat_and_subagents(self):
+        self.session("s1", [("m1", "2026-12-21T10:00:00Z", 1_000)],
+                     {"agent-a": [("a1", "2026-12-21T10:01:00Z", 2_000)],
+                      "agent-b": [("a1", "2026-12-21T10:01:00Z", 2_000),
+                                  ("b1", "2026-12-21T10:02:00Z", 1_000)]})
+        out = self.stats("s1")
+        self.assertIn("Cost Breakdown (main chat)", out)
+        self.assertIn("Main chat / Subagents  2 subagents", out)
+        self.assertEqual(self.row(out, "Output"), ["Output", "1.0k", "3.0k", "4.0k", "75%"])
+
+    def test_stats_without_subagents_has_no_split(self):
+        self.session("s1", [("m1", "2026-12-21T10:00:00Z", 1_000)])
+        out = self.stats("s1")
+        self.assertNotIn("Main chat", out)
+        self.assertNotIn("(main chat)", out)
+
+    def test_stats_since_counts_the_later_part_of_an_earlier_session(self):
+        before, after = "2026-12-20T22:00:00Z", "2026-12-21T10:00:00Z"
+        self.session("early", [("m1", before, 1_000), ("m2", after, 2_000)],
+                     {"agent-a": [("a1", before, 4_000), ("a2", after, 8_000)]})
+        # Shares m2 with the session above: counted once between them.
+        self.session("fork", [("m2", after, 2_000), ("m3", after, 1_000)])
+        # Its main chat ended before the start, a subagent ran on after it.
+        long_ago = 1_000_000_000
+        self.session("tail", [("m4", before, 1_000)],
+                     {"agent-b": [("b1", after, 2_000)]}, mtime=long_ago)
+        self.session("stale", [("m5", before, 1_000)], mtime=long_ago)
+        self.session("idle", [("m6", before, 1_000)])  # touched, not used
+
+        out = self.stats("--since", "2026-12-21T01:00+02:00")
+        self.assertIn("Session Summary (3 sessions since ", out)
+        self.assertNotIn("stale", out)
+        self.assertNotIn("idle", out)
+        self.assertIn("Main chat / Subagents  2 subagents", out)
+        self.assertEqual(self.row(out, "Output"), ["Output", "3.0k", "10.0k", "13.0k", "77%"])
+        self.assertEqual(self.row(out, "Responses"), ["Responses", "2", "2", "4", "50%"])
+
+        report = json.loads(self.stats("early", "--since", "2026-12-21T01:00+02:00", "--json"))
+        self.assertEqual(report["turns"], 1)
+        self.assertEqual(report["tokens"]["output_total"], 2_000)
+        self.assertEqual(report["usage"]["subagents"]["tokens"]["output"], 8_000)
+
     def test_heatmap_skips_sibling_projects(self):
         app = os.path.join(self.home, "dev", "app")
         self.transcript(app, "own")

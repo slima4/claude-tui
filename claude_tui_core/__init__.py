@@ -20,6 +20,8 @@ from .models import (
     uncounted_usage,
     ResponseCounter,
     cache_write_cost,
+    session_usage,
+    total_usage,
 )
 from .context_window import (
     compaction_ceiling,
@@ -60,6 +62,8 @@ __all__ = [
     "split_cache_creation",
     "uncounted_usage",
     "cache_write_cost",
+    "session_usage",
+    "total_usage",
     "load_settings",
     "get_setting",
     "reset_settings_cache",

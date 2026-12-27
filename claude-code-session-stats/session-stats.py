@@ -20,6 +20,9 @@ Usage:
     # Analyze all sessions from the last 7 days
     python3 session-stats.py --days 7
 
+    # What every session used since a date and time (local unless it has an offset)
+    python3 session-stats.py --since "2026-12-21 01:00"
+
     # Export as JSON
     python3 session-stats.py --json
 """
@@ -40,13 +43,17 @@ _SHARED_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 if _SHARED_ROOT not in sys.path:
     sys.path.insert(0, _SHARED_ROOT)
 
-# Pricing per million tokens
 from claude_tui_core.models import (
-    MODEL_PRICING,
     ResponseCounter,
-    cache_write_cost,
+    line_time,
+    session_usage,
+    total_usage,
 )
-from claude_tui_core.projects import matches_project, project_name
+from claude_tui_core.projects import (
+    matches_project,
+    project_name,
+    subagent_transcripts,
+)
 from claude_tui_components.utils import format_tokens
 
 # ANSI
@@ -68,14 +75,18 @@ def get_projects_dir():
     return Path.home() / ".claude" / "projects"
 
 
-def find_sessions(project_filter=None, days=None, session_id=None):
-    """Find transcript files matching the given filters."""
+def find_sessions(project_filter=None, days=None, session_id=None, since=None):
+    """Find transcript files matching the given filters.
+
+    With `since` (an aware datetime), sessions written to at or after it,
+    whether by the main chat or by a subagent that ran on after it.
+    """
     projects_dir = get_projects_dir()
     if not projects_dir.exists():
         return []
 
     sessions = []
-    cutoff = None
+    cutoff = since
     if days:
         cutoff = datetime.now(timezone.utc) - timedelta(days=days)
 
@@ -96,7 +107,8 @@ def find_sessions(project_filter=None, days=None, session_id=None):
 
             mtime = datetime.fromtimestamp(jsonl_file.stat().st_mtime, tz=timezone.utc)
             if cutoff and mtime < cutoff:
-                continue
+                if not (since and subagent_transcripts(jsonl_file, since.timestamp())):
+                    continue
 
             sessions.append({
                 "path": jsonl_file,
@@ -110,8 +122,16 @@ def find_sessions(project_filter=None, days=None, session_id=None):
     return sessions
 
 
-def parse_session(transcript_path):
-    """Parse a transcript file into a full analytics report."""
+def parse_session(transcript_path, since=None, usage_counter=None):
+    """Parse a transcript file into a full analytics report.
+
+    With `since` (an aware datetime), the report covers only what the session
+    did at or after it. Reports whose usage is added up share one
+    `usage_counter`, so a response in two of them counts once.
+
+    "tokens" and "cost" are the main chat's; "usage" holds them next to the
+    subagents' (see session_usage()).
+    """
     report = {
         "session_id": Path(transcript_path).stem,
         "project": Path(transcript_path).parent.name,
@@ -149,6 +169,7 @@ def parse_session(transcript_path):
         "subagent_count": 0,
         "skill_usage": Counter(),
         "context_over_time": [],
+        "usage": {"main": total_usage([]), "subagents": total_usage([])},
     }
 
     try:
@@ -160,6 +181,7 @@ def parse_session(transcript_path):
     subagents = set()
     counter = ResponseCounter()  # each response counted once, not once per line
     point_at = {}  # response ID -> its index in context_over_time
+    in_period = since is None
 
     for line in lines:
         line = line.strip()
@@ -172,6 +194,14 @@ def parse_session(transcript_path):
 
         timestamp = obj.get("timestamp")
         entry_type = obj.get("type", "")
+
+        # A line that does not say when it was written goes with the one before.
+        if since is not None:
+            when = line_time(obj)
+            if when is not None:
+                in_period = when >= since
+            if not in_period:
+                continue
 
         # Track time range
         if timestamp:
@@ -214,15 +244,6 @@ def parse_session(transcript_path):
                 cache_read_t = usage.get("cache_read_input_tokens") or 0
                 cache_create_t = usage.get("cache_creation_input_tokens") or 0
                 output_t = usage.get("output_tokens") or 0
-
-                # One transcript line per content block, each repeating the
-                # response's usage: add a response to the totals once.
-                new = counter.add_usage(msg)
-                report["tokens"]["input_total"] += new["input_tokens"]
-                report["tokens"]["cache_read_total"] += new["cache_read_input_tokens"]
-                report["tokens"]["cache_creation_total"] += new["cache_creation_input_tokens"]
-                report["tokens"]["cache_creation_1h_total"] += new["cache_creation_1h_input_tokens"]
-                report["tokens"]["output_total"] += new["output_tokens"]
 
                 context_size = input_t + cache_read_t + cache_create_t + output_t
                 # A synthetic line (error, interrupted request) has all-zero
@@ -307,33 +328,14 @@ def parse_session(transcript_path):
         except Exception:
             pass
 
-    # Calculate cost
-    pricing = MODEL_PRICING.get("claude-sonnet-4-6")
-    for key, p in MODEL_PRICING.items():
-        if key in report["model"]:
-            pricing = p
-            break
-
-    report["cost"]["input"] = (
-        report["tokens"]["input_total"] * pricing["input"] / 1_000_000
-    )
-    report["cost"]["cache_read"] = (
-        report["tokens"]["cache_read_total"] * pricing["cache_read"] / 1_000_000
-    )
-    report["cost"]["cache_write"] = cache_write_cost(
-        report["tokens"]["cache_creation_total"],
-        report["tokens"]["cache_creation_1h_total"],
-        pricing,
-    )
-    report["cost"]["output"] = (
-        report["tokens"]["output_total"] * pricing["output"] / 1_000_000
-    )
-    report["cost"]["total"] = sum([
-        report["cost"]["input"],
-        report["cost"]["cache_read"],
-        report["cost"]["cache_write"],
-        report["cost"]["output"],
-    ])
+    # Tokens and cost, the main chat's apart from its subagents'
+    report["usage"] = session_usage(
+        transcript_path,
+        subagent_transcripts(transcript_path, since.timestamp() if since else None),
+        since, usage_counter)
+    main_chat = report["usage"]["main"]
+    report["tokens"] = {f"{name}_total": n for name, n in main_chat["tokens"].items()}
+    report["cost"] = dict(main_chat["cost"])
 
     return report
 
@@ -385,7 +387,27 @@ def render_sparkline(data_points, width=40):
     return line
 
 
-def print_report(report):
+def print_usage_split(main_chat, subagents):
+    """Print the main chat's tokens and cost next to its subagents'."""
+    both = total_usage([main_chat, subagents])
+    count = len(subagents["transcripts"])
+    print()
+    print(f"  {BOLD}{YELLOW}Main chat / Subagents{RESET}  {GRAY}{count} subagent{'s' if count != 1 else ''}{RESET}")
+    print(f"  {GRAY}{'─' * 64}{RESET}")
+    print(f"  {GRAY}{'':13}{'Main chat':>12}{'Subagents':>13}{'Total':>13}{'Subagents %':>13}{RESET}")
+
+    def row(label, main_value, sub_value, total, text):
+        share = f"{sub_value / total * 100:.0f}%" if total else "-"
+        print(f"  {label:13}{text(main_value):>12}{text(sub_value):>13}{text(total):>13}{share:>13}")
+
+    row("Responses", main_chat["responses"], subagents["responses"], both["responses"], "{:,}".format)
+    for label, name in (("Input", "input"), ("Cache read", "cache_read"),
+                        ("Cache write", "cache_creation"), ("Output", "output")):
+        row(label, main_chat["tokens"][name], subagents["tokens"][name], both["tokens"][name], format_tokens)
+    row("Cost", main_chat["cost"]["total"], subagents["cost"]["total"], both["cost"]["total"], "${:,.2f}".format)
+
+
+def print_report(report, since=None):
     """Print a formatted session report to the terminal."""
     print()
     print(f"  {BOLD}{WHITE}Session Report{RESET}")
@@ -400,10 +422,13 @@ def print_report(report):
     print(f"  {GRAY}Started:  {RESET}{format_timestamp(report['start_time'])}")
     print(f"  {GRAY}Duration: {RESET}{format_duration(report['duration_minutes'])}")
     print(f"  {GRAY}Version:  {RESET}{report['version']}")
+    if since:
+        print(f"  {GRAY}Since:    {RESET}{format_timestamp(since.isoformat())}")
 
     # Cost breakdown
+    subagents = report["usage"]["subagents"]
     print()
-    print(f"  {BOLD}{YELLOW}Cost Breakdown{RESET}")
+    print(f"  {BOLD}{YELLOW}Cost Breakdown{' (main chat)' if subagents['responses'] else ''}{RESET}")
     print(f"  {GRAY}{'─' * 40}{RESET}")
     print(f"  Input tokens:      {format_tokens(report['tokens']['input_total']):>10}  {GRAY}${report['cost']['input']:.2f}{RESET}")
     print(f"  Cache read tokens: {format_tokens(report['tokens']['cache_read_total']):>10}  {GRAY}${report['cost']['cache_read']:.2f}{RESET}")
@@ -412,6 +437,9 @@ def print_report(report):
     print(f"  {GRAY}{'─' * 40}{RESET}")
     cost_color = GREEN if report["cost"]["total"] < 1 else YELLOW if report["cost"]["total"] < 5 else RED
     print(f"  {BOLD}Total:               {' ' * 10}  {cost_color}${report['cost']['total']:.2f}{RESET}")
+
+    if subagents["responses"]:
+        print_usage_split(report["usage"]["main"], subagents)
 
     # Context over time
     if report["context_over_time"]:
@@ -433,7 +461,7 @@ def print_report(report):
     if report["compactions"]:
         for i, ts in enumerate(report["compactions"], 1):
             print(f"    {GRAY}#{i} at {format_timestamp(ts)}{RESET}")
-    print(f"  Sub-agents:      {report['subagent_count']}")
+    print(f"  Agent calls:     {report['subagent_count']}")
     print(f"  Tool errors:     {RED if report['tool_errors'] > 0 else GREEN}{report['tool_errors']}{RESET}")
 
     # Tool usage
@@ -498,39 +526,48 @@ def print_report(report):
     print()
 
 
-def print_summary_table(sessions_reports):
+def print_summary_table(sessions_reports, since=None):
     """Print a summary table of multiple sessions."""
+    period = f" since {format_timestamp(since.isoformat())}" if since else ""
     print()
-    print(f"  {BOLD}{WHITE}Session Summary ({len(sessions_reports)} sessions){RESET}")
-    print(f"  {GRAY}{'─' * 90}{RESET}")
-    print(f"  {GRAY}{'ID':8} {'Date':12} {'Duration':>8} {'Cost':>8} {'Turns':>6} {'Compact':>8} {'Model':20}{RESET}")
-    print(f"  {GRAY}{'─' * 90}{RESET}")
+    print(f"  {BOLD}{WHITE}Session Summary ({len(sessions_reports)} sessions{period}){RESET}")
+    print(f"  {GRAY}{'─' * 102}{RESET}")
+    print(f"  {GRAY}{'ID':8} {'Date':12} {'Duration':>8} {'Main chat':>10} {'Subagents':>10} {'Total':>10} {'Turns':>6} {'Compact':>8} {'Model':20}{RESET}")
+    print(f"  {GRAY}{'─' * 102}{RESET}")
 
-    total_cost = 0
+    main_chat = total_usage(r["usage"]["main"] for r in sessions_reports)
+    subagents = total_usage(r["usage"]["subagents"] for r in sessions_reports)
+    main_cost, sub_cost = main_chat["cost"]["total"], subagents["cost"]["total"]
+    total_cost = main_cost + sub_cost
     total_duration = 0
 
     for r in sessions_reports:
         sid = r["session_id"][:8]
         date = format_timestamp(r["start_time"])[:10] if r["start_time"] else "?"
         duration = format_duration(r["duration_minutes"])
-        cost = r["cost"]["total"]
-        total_cost += cost
+        session_main = r["usage"]["main"]["cost"]["total"]
+        session_sub = r["usage"]["subagents"]["cost"]["total"]
+        cost = session_main + session_sub
         total_duration += r["duration_minutes"]
         cost_color = GREEN if cost < 1 else YELLOW if cost < 5 else RED
         model_short = r["model"].replace("claude-", "").replace("-", " ") if r["model"] else "?"
 
         print(
             f"  {WHITE}{sid}{RESET} {date:12} {duration:>8} "
-            f"{cost_color}${cost:>6.2f}{RESET} {r['turns']:>6} "
+            f"${session_main:>9.2f} ${session_sub:>9.2f} "
+            f"{cost_color}${cost:>9.2f}{RESET} {r['turns']:>6} "
             f"{r['compact_count']:>8} {GRAY}{model_short:20}{RESET}"
         )
 
-    print(f"  {GRAY}{'─' * 90}{RESET}")
+    print(f"  {GRAY}{'─' * 102}{RESET}")
     total_cost_color = GREEN if total_cost < 5 else YELLOW if total_cost < 20 else RED
     print(
         f"  {'Total':8} {'':12} {format_duration(total_duration):>8} "
-        f"{total_cost_color}${total_cost:>6.2f}{RESET}"
+        f"${main_cost:>9.2f} ${sub_cost:>9.2f} "
+        f"{total_cost_color}${total_cost:>9.2f}{RESET}"
     )
+
+    print_usage_split(main_chat, subagents)
 
     # Aggregate skill usage across all sessions
     all_skills = Counter()
@@ -549,6 +586,15 @@ def print_summary_table(sessions_reports):
     print()
 
 
+def parse_since(text):
+    """A --since value as an aware datetime, local time unless it has an offset."""
+    try:
+        return datetime.fromisoformat(text).astimezone()
+    except (ValueError, OverflowError):
+        raise argparse.ArgumentTypeError(
+            f'"{text}" is not a date and time such as "2026-12-21 01:00"')
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Claude Code Session Analytics"
@@ -561,9 +607,15 @@ def main():
         "--project", "-p",
         help="Filter by project name (substring match)"
     )
-    parser.add_argument(
+    period = parser.add_mutually_exclusive_group()
+    period.add_argument(
         "--days", "-d", type=int,
-        help="Show sessions from the last N days"
+        help="Show sessions from the last N days, each one in full"
+    )
+    period.add_argument(
+        "--since", type=parse_since, metavar="DATETIME",
+        help='Count only what was used since a date and time, e.g. "2026-12-21 01:00" '
+             "(local time unless it has an offset)"
     )
     parser.add_argument(
         "--json", "-j", action="store_true",
@@ -582,6 +634,7 @@ def main():
             project_filter=args.project,
             days=args.days,
             session_id=args.session_id,
+            since=args.since,
         )
 
     if not sessions:
@@ -589,8 +642,13 @@ def main():
         print(f"  {GRAY}Looked in: {get_projects_dir()}{RESET}")
         sys.exit(1)
 
-    if args.summary or (not args.session_id and args.days):
-        reports = [parse_session(s["path"]) for s in sessions]
+    if args.summary or (not args.session_id and (args.days or args.since)):
+        usage_counter = ResponseCounter()  # a response in two sessions counts once
+        reports = [parse_session(s["path"], args.since, usage_counter) for s in sessions]
+        if args.since:
+            # A file can be written to without the session being used.
+            reports = [r for r in reports
+                       if r["start_time"] or r["usage"]["subagents"]["responses"]]
         if args.json:
             # Convert Counters to dicts for JSON serialization
             for r in reports:
@@ -600,12 +658,12 @@ def main():
                 r["files_created"] = dict(r["files_created"])
             print(json.dumps(reports, indent=2))
         else:
-            print_summary_table(reports)
+            print_summary_table(reports, args.since)
         return
 
     # Single session (most recent or matched)
     session = sessions[0]
-    report = parse_session(session["path"])
+    report = parse_session(session["path"], args.since)
 
     if args.json:
         report["tool_usage"] = dict(report["tool_usage"])
@@ -614,7 +672,7 @@ def main():
         report["files_created"] = dict(report["files_created"])
         print(json.dumps(report, indent=2))
     else:
-        print_report(report)
+        print_report(report, args.since)
 
 
 if __name__ == "__main__":
