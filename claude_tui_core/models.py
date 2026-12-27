@@ -91,6 +91,12 @@ MODEL_PRICING = {
         "cache_write": 12.5,
         "output": 50.0,
     },
+    "claude-opus-5-6": {   # cache read 0.05x
+        "input": 4.0,
+        "cache_read": 0.20,
+        "cache_write": 5.0,
+        "output": 20.0,
+    },
     "claude-opus-5-5": {   # cache read 0.05x
         "input": 4.0,
         "cache_read": 0.20,
@@ -126,6 +132,12 @@ MODEL_PRICING = {
         "cache_read": 0.5,
         "cache_write": 6.25,
         "output": 25.0,
+    },
+    "claude-sonnet-5-6": {   # cache read 0.05x
+        "input": 2.0,
+        "cache_read": 0.10,
+        "cache_write": 2.5,
+        "output": 10.0,
     },
     "claude-sonnet-5-5": {   # cache read 0.05x
         "input": 2.0,
@@ -185,7 +197,9 @@ FUZZY_PRICING_ALIASES = {
     "mythos52": "claude-mythos-5-2",
     "mythos51": "claude-mythos-5-1",
     "mythos": "claude-mythos",
+    "opus56": "claude-opus-5-6",
     "opus55": "claude-opus-5-5",
+    "sonnet56": "claude-sonnet-5-6",
     "sonnet55": "claude-sonnet-5-5",
     "sonnet5": "claude-sonnet-5",
     "haiku55": "claude-haiku-5-5",
