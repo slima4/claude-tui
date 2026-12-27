@@ -148,7 +148,7 @@ Each line: `#id  method path  model  input->output  $cost  latency  sent/recv  c
 | HTTP headers (anthropic-beta, version) | No | Yes |
 | Request/response latency | No | Yes |
 | Hidden compaction API call | No | Yes |
-| Sub-agent API calls | No | Yes |
+| Sub-agent API calls | Usage only, in the session's `subagents/` folder | Yes |
 | Error response bodies | Partial | Yes |
 | Streaming SSE events | No | Yes |
 | Tool definitions (full schema) | No | Yes (with `--full`) |
@@ -164,7 +164,7 @@ JSONL file with request/response pairs:
 
 ## Sub-Agent Detection
 
-Claude Code uses the **same session ID** for sub-agents and the main session. The sniffer detects sub-agents by checking the request's tool list: the main session always has the `Agent` tool, sub-agents never do. Sub-agents are grouped by model + system prompt length for labeling (`agent.1`, `agent.2`, etc.).
+Claude Code uses the **same session ID** for sub-agents and the main session. The sniffer detects sub-agents by checking the request's tool list: the main session always has the `Agent` tool, sub-agents usually don't. A sub-agent that can start sub-agents of its own has it too, and is labeled as the main session. Sub-agents are grouped by model + system prompt length for labeling (`agent.1`, `agent.2`, etc.).
 
 ## Compaction Detection
 

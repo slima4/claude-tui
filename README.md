@@ -101,7 +101,7 @@ ClaudeTUI ships a few companion utilities alongside the statusline. Each lives i
 | [claude-code-statusline](./claude-code-statusline/) | The statusline itself — full docs, widgets, color thresholds |
 | [claude-code-monitor](./claude-code-monitor/) | Live session dashboard for a second terminal — `claudetui monitor` |
 | [claude-code-sniffer](./claude-code-sniffer/) | API call interceptor proxy — `claudetui sniffer` / `claudetui sniff` |
-| [claude-code-session-stats](./claude-code-session-stats/) | Post-session analytics — `claudetui stats` |
+| [claude-code-session-stats](./claude-code-session-stats/) | Post-session analytics, main chat against subagents — `claudetui stats`, or `claudetui stats --since "2026-12-21 01:00"` for everything used since then |
 | [claude-code-session-manager](./claude-code-session-manager/) | Browse, compare, resume, and export sessions — `claudetui sessions list` |
 | [claude-code-hooks](./claude-code-hooks/) | Hooks for automatic in-session context: hotspots, reverse deps, churn |
 | [claude-code-commands](./claude-code-commands/) | Custom slash commands: `/tui:session`, `/tui:cost`, `/tui:perf`, `/tui:context` |

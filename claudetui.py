@@ -132,7 +132,8 @@ Examples:
   claudetui sniffer              # intercept API calls (start proxy)
   claudetui sniff                # launch claude through sniffer
   claudetui sniff --resume abc   # resume session through sniffer
-  claudetui stats --days 7 -s    # weekly summary
+  claudetui stats --days 7 -s    # sessions of the last 7 days
+  claudetui stats --since 2026-12-21  # usage since a date, main chat vs subagents
   claudetui sessions list        # browse sessions
   claudetui mode compact         # switch to 1-line statusline
   claudetui mode custom          # interactive configurator\
