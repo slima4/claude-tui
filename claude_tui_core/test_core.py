@@ -778,6 +778,21 @@ class TestSessionUsage(unittest.TestCase):
         self.assertEqual(total_usage(groups)["tokens"]["output"], 30)
         self.assertEqual(total_usage(groups)["responses"], 2)
 
+    def test_cache_ttl_known_only_in_the_second_session(self):
+        # The tokens were counted as 5-minute writes already: the second
+        # session adds what 1-hour writes cost on top.
+        one = self.write("s1.jsonl", self.response("m1", 0, cache_creation_input_tokens=1_000_000))
+        two = self.write("s2.jsonl", self.response(
+            "m1", 0, cache_creation_input_tokens=1_000_000,
+            cache_creation={"ephemeral_1h_input_tokens": 1_000_000}))
+        for order in ((one, two), (two, one)):
+            counter = ResponseCounter()
+            total = total_usage(session_usage(path, counter=counter)["main"] for path in order)
+            self.assertEqual(total["tokens"]["cache_creation"], 1_000_000)
+            self.assertEqual(total["tokens"]["cache_creation_1h"], 1_000_000)
+            self.assertAlmostEqual(total["cost"]["cache_write"], 10.0)
+            self.assertAlmostEqual(total["cost"]["total"], 10.0)
+
     def test_missing_transcript(self):
         usage = session_usage(os.path.join(self._tmp.name, "gone.jsonl"))
         self.assertEqual(usage["main"], total_usage([]))
