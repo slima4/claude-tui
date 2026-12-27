@@ -464,8 +464,13 @@ def _count_usage(paths, since, counter, is_copy=None) -> dict:
             result["tokens"][name] += count
         for name in ("input", "cache_read", "output"):
             cost[name] += tokens[name] * pricing[name] / 1_000_000
-        cost["cache_write"] += cache_write_cost(
-            tokens["cache_creation"], tokens["cache_creation_1h"], pricing)
+        # The 1-hour share can be larger than the writes added here: another
+        # transcript counted them as 5-minute writes, and this one says they
+        # were 1-hour. Price it on top, then take off its 5-minute price.
+        one_hour = tokens["cache_creation_1h"]
+        cost["cache_write"] += (
+            cache_write_cost(tokens["cache_creation"] + one_hour, one_hour, pricing)
+            - cache_write_cost(one_hour, 0, pricing))
     cost["total"] = cost["input"] + cost["cache_read"] + cost["cache_write"] + cost["output"]
     result["transcripts"] = sorted(names)
     return result

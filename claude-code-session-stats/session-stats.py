@@ -648,7 +648,7 @@ def main():
         if args.since:
             # A file can be written to without the session being used.
             reports = [r for r in reports
-                       if r["start_time"] or r["usage"]["subagents"]["responses"]]
+                       if r["start_time"] or r["usage"]["subagents"]["transcripts"]]
         if args.json:
             # Convert Counters to dicts for JSON serialization
             for r in reports:

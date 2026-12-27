@@ -517,6 +517,15 @@ class TestRunDirectly(unittest.TestCase):
         self.assertEqual(report["tokens"]["output_total"], 2_000)
         self.assertEqual(report["usage"]["subagents"]["tokens"]["output"], 8_000)
 
+    def test_stats_since_keeps_a_session_that_only_adds_to_a_counted_response(self):
+        before, after = "2026-12-20T22:00:00Z", "2026-12-21T10:00:00Z"
+        for name, output, mtime in (("one", 1_000, 1_000_000_001), ("two", 2_000, 1_000_000_000)):
+            self.session(name, [("m-" + name, before, 500)],
+                         {"agent-a": [("a1", after, output)]}, mtime=mtime)
+        out = self.stats("--since", "2026-12-21T01:00+02:00")
+        self.assertIn("Session Summary (2 sessions since ", out)
+        self.assertEqual(self.row(out, "Output"), ["Output", "0", "2.0k", "2.0k", "100%"])
+
     def test_heatmap_skips_sibling_projects(self):
         app = os.path.join(self.home, "dev", "app")
         self.transcript(app, "own")
