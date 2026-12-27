@@ -103,6 +103,23 @@ class TestModels(unittest.TestCase):
         self.assertIs(get_model_pricing_fuzzy("fable-5-2"), MODEL_PRICING["claude-fable-5-2"])
         self.assertIs(get_model_pricing_fuzzy("claude-opus-5"), MODEL_PRICING["claude-opus-5"])
 
+    def test_opus_and_sonnet_5_6_have_their_own_price(self):
+        opus = {"input": 4.0, "cache_read": 0.20, "cache_write": 5.0, "output": 20.0}
+        sonnet = {"input": 2.0, "cache_read": 0.10, "cache_write": 2.5, "output": 10.0}
+        for family, price in (("opus", opus), ("sonnet", sonnet)):
+            model, broader = f"claude-{family}-5-6", f"claude-{family}-5"
+            self.assertEqual(get_model_pricing(model), price)
+            self.assertIs(get_model_pricing(model), MODEL_PRICING[model])
+            self.assertIsNot(get_model_pricing(model), MODEL_PRICING[broader])
+            self.assertIs(get_model_pricing(broader), MODEL_PRICING[broader])
+            for short in (f"{family}-5-6", f"{family}56", f"{family} 5.6"):
+                self.assertIs(get_model_pricing_fuzzy(short), MODEL_PRICING[model])
+            self.assertEqual(get_context_limit(model), 1_000_000)
+            self.assertEqual(get_default_auto_compact_window(model), 400_000)
+        # 1-hour cache writes, which Claude Code's main chat uses.
+        self.assertAlmostEqual(cache_write_cost(1_000_000, 1_000_000, opus), 8.0)
+        self.assertAlmostEqual(cache_write_cost(1_000_000, 1_000_000, sonnet), 4.0)
+
     def test_cache_write_priced_by_ttl(self):
         fable = MODEL_PRICING["claude-fable-5-2"]
         usage = {
